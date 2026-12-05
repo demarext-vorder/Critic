@@ -14,6 +14,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Preparar clave de firma (secreto SIGNING_KEY)
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+        run: |
+          if [ -z "$SIGNING_KEY" ]; then
+            echo "::error::Falta el secreto SIGNING_KEY (Settings > Secrets and variables > Actions). No se compila sin firma privada."
+            exit 1
+          fi
+          PASS="${SIGNING_KEY%%:*}"
+          echo "${SIGNING_KEY#*:}" | base64 -d > "$RUNNER_TEMP/critic.p12"
+          echo "::add-mask::$PASS"
+          echo "CRITIC_KEY_PASS=$PASS" >> "$GITHUB_ENV"
+          echo "CRITIC_KEYSTORE=$RUNNER_TEMP/critic.p12" >> "$GITHUB_ENV"
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -23,21 +37,24 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Inyectar claves (opcional, desde Secrets)
+      - name: Inyectar claves de APIs (opcional, desde Secrets)
         env:
           TMDB_KEY: ${{ secrets.TMDB_KEY }}
           OMDB_KEY: ${{ secrets.OMDB_KEY }}
         run: |
           if [ -n "$TMDB_KEY" ] || [ -n "$OMDB_KEY" ]; then
             printf 'window.CRITIC_CONFIG = { tmdbKey: "%s", omdbKey: "%s" };\n' "$TMDB_KEY" "$OMDB_KEY" > app/src/main/assets/config.js
-            echo "Claves inyectadas"
           fi
 
       - name: Compilar
         run: gradle assembleRelease --no-daemon --stacktrace
 
-      - name: Renombrar APK
-        run: cp app/build/outputs/apk/release/app-release.apk Critic.apk
+      - name: Verificar firma
+        run: |
+          APK=app/build/outputs/apk/release/app-release.apk
+          test -f "$APK" || { echo "::error::No se generó un APK firmado"; exit 1; }
+          "$ANDROID_HOME"/build-tools/$(ls "$ANDROID_HOME"/build-tools | sort -V | tail -1)/apksigner verify --print-certs "$APK" | grep -i "SHA-256"
+          cp "$APK" Critic.apk
 
       - uses: actions/upload-artifact@v4
         with:
@@ -49,6 +66,13 @@ jobs:
         with:
           tag_name: v1.0.${{ github.run_number }}
           name: Critic 1.0.${{ github.run_number }}
-          body: APK listo para instalar. Descargá **Critic.apk** desde Assets.
+          body: |
+            APK listo para instalar. Descargá **Critic.apk** desde Assets.
+            Firmado con clave privada. Si tenías instalada la v1.0.1, desinstalala primero.
           files: Critic.apk
           make_latest: true
+
+      - name: Retirar la v1.0.1 (firmada con la clave expuesta)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release delete v1.0.1 --cleanup-tag --yes --repo "$GITHUB_REPOSITORY" || echo "v1.0.1 ya no existe"

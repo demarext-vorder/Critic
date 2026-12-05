@@ -15,22 +15,23 @@ android {
     }
 
     signingConfigs {
-        // Llave fija para que cada APK nuevo se instale encima del anterior sin desinstalar.
-        create("butaca") {
-            storeFile = file("critic.keystore")
-            storePassword = "butaca123"
-            keyAlias = "butaca"
-            keyPassword = "butaca123"
+        // La clave de firma NO está en el repo: GitHub Actions la arma desde el secreto SIGNING_KEY.
+        create("critic") {
+            val ks = System.getenv("CRITIC_KEYSTORE")
+            if (ks != null) {
+                storeFile = file(ks)
+                storeType = "PKCS12"
+                storePassword = System.getenv("CRITIC_KEY_PASS")
+                keyAlias = "critic"
+                keyPassword = System.getenv("CRITIC_KEY_PASS")
+            }
         }
     }
 
     buildTypes {
         getByName("release") {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("butaca")
-        }
-        getByName("debug") {
-            signingConfig = signingConfigs.getByName("butaca")
+            if (System.getenv("CRITIC_KEYSTORE") != null) signingConfig = signingConfigs.getByName("critic")
         }
     }
 
