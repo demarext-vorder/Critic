@@ -173,8 +173,10 @@ const showSum = n => n.tSummary || n.summary;
 
 /* Traduce en segundo plano lo que está a la vista */
 let trRunning = false;
+let trQueue = [];
 async function translateList(list) {
-  if (!CFG.translate || trRunning) return;
+  if (!CFG.translate) return;
+  if (trRunning) { trQueue.push(...list); return; }
   const todo = list.filter(n => n.lang === 'en' && !n.tTitle).slice(0, 40);
   if (!todo.length) return;
   trRunning = true;
@@ -191,7 +193,10 @@ async function translateList(list) {
       } catch {}
     });
     LS.set('news', S.news);
-  } finally { trRunning = false; }
+  } finally {
+    trRunning = false;
+    if (trQueue.length) { const q = trQueue; trQueue = []; translateList(q); }
+  }
 }
 
 /* ---------- TMDB ---------- */
@@ -342,18 +347,28 @@ const views = {
   async noticias() {
     const srcs = [...new Set(S.news.map(n => n.src))];
     const f = S.filter.news;
-    const list = S.news.filter(n => f === 'all' || n.src === f);
-    const newsHero = () => heroHTML(S.news.filter(n => n.image).slice(0, 6).map(n => ({ img: n.image, kick: n.src, title: showTitle(n), sub: ago(n.date), attr: `data-news="${n.id}"` })));
+    // Destacadas: las primeras notas con imagen. No se repiten en la lista de abajo.
+    const heroNews = S.news.filter(n => n.image).slice(0, 6);
+    const heroIds = new Set(heroNews.map(n => n.id));
+    const newsHero = () => heroHTML(heroNews.map(n => ({ img: n.image, kick: n.src, title: showTitle(n), sub: ago(n.date), attr: `data-news="${n.id}" data-nid="${n.id}"` })));
+    const list = S.news.filter(n => (f === 'all' || n.src === f) && !heroIds.has(n.id));
     V.innerHTML = `<div id="heroBox">${hasTmdb() ? '<div class="hero sk"></div>' : newsHero()}</div><div id="stripBox"></div>
       <h2 class="sec">Últimas noticias <small>${S.news.length} notas</small></h2>
       <div class="chips">${['all', ...srcs].map(s => `<button class="chip ${s === f ? 'on' : ''}" data-fnews="${esc(s)}">${s === 'all' ? 'Todas' : esc(s)}</button>`).join('')}</div>
-      ${S.news.length ? newsList(list) : skeleton(6)}` + foot();
-    translateList(list.slice(0, 40));
+      <div id="newsBox">${S.news.length ? newsList(list) : skeleton(6)}</div>` + foot();
+    // Primero se traducen las destacadas, después la lista
+    translateList([...heroNews, ...list.slice(0, 40)]);
     if (!hasTmdb()) return startHero();
     const [np, up] = await Promise.all([nowPlaying().catch(() => []), upcoming().catch(() => [])]);
     if (S.tab !== 'noticias' || !$('#heroBox')) return;
     const slides = np.filter(m => m.backdrop_path).slice(0, 7);
     $('#heroBox').innerHTML = slides.length ? heroHTML(slides.map(m => ({ img: TMDB_IMG(m.backdrop_path, 'w1280'), kick: 'En cines', title: m.title, sub: `★ ${m.vote_average?.toFixed(1) || '–'} · ${fmtDate(m.release_date)}`, attr: `data-movie="${m.id}"` }))) : newsHero();
+    // Si arriba quedaron películas (no notas), la lista vuelve a mostrar todas las notas
+    if (slides.length && S.news.length) {
+      const full = S.news.filter(n => f === 'all' || n.src === f);
+      $('#newsBox').innerHTML = newsList(full);
+      translateList(full.slice(0, 40));
+    }
     if (up.length) $('#stripBox').innerHTML = `<h2 class="sec">Próximos estrenos <small>${esc(CFG.region)}</small></h2><div class="strip">${up.slice(0, 15).map(m => posterCard(m)).join('')}</div>`;
     startHero();
   },
@@ -432,7 +447,7 @@ const views = {
 function foot() { return `<div class="foot">Fuentes: ${FEEDS.map(f => esc(f.name)).join(' · ')} · TMDB · JustWatch · IMDb · YouTube<br>Traducción automática al español.</div>`; }
 function heroHTML(slides) {
   if (!slides.length) return '';
-  return `<section class="hero"><div class="hero-track" id="heroT">${slides.map(s => `<button class="hero-slide" ${s.attr}>${img(s.img, s.title)}<div class="hero-cap"><span class="kick">${esc(s.kick)}</span><h3>${esc(s.title)}</h3><p>${esc(s.sub)}</p></div></button>`).join('')}</div><div class="dots" id="heroD">${slides.map((_, i) => `<i class="${i ? '' : 'on'}"></i>`).join('')}</div></section>`;
+  return `<section class="hero"><div class="hero-track" id="heroT">${slides.map(s => `<button class="hero-slide" ${s.attr}>${img(s.img, s.title)}<div class="hero-cap"><span class="kick">${esc(s.kick)}</span><h3 class="nt">${esc(s.title)}</h3><p>${esc(s.sub)}</p></div></button>`).join('')}</div><div class="dots" id="heroD">${slides.map((_, i) => `<i class="${i ? '' : 'on'}"></i>`).join('')}</div></section>`;
 }
 let heroTimer;
 function startHero() {
