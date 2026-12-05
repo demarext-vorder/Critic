@@ -314,8 +314,96 @@ function newsRow(n) {
 }
 function newsList(list, empty = 'No hay notas por ahora.') {
   if (!list.length) return `<div class="empty"><div class="big">🎞️</div><h3>Sin novedades</h3>${esc(empty)}</div>`;
-  return newsLead(list[0]) + list.slice(1, 80).map(newsRow).join('');
+  return list.slice(0, 80).map(postCard).join('');
 }
+/* ---------- Tarjeta estilo Facebook ---------- */
+const ICO = {
+  heart: '<svg viewBox="0 0 24 24"><path d="M12 20.5s-7.5-4.6-9.3-9.3C1.4 7.8 3.6 4.5 7 4.5c2 0 3.6 1.1 5 3 1.4-1.9 3-3 5-3 3.4 0 5.6 3.3 4.3 6.7-1.8 4.7-9.3 9.3-9.3 9.3z"/></svg>',
+  cmt: '<svg viewBox="0 0 24 24"><path d="M4 5.5h16v10.5H9l-5 4z"/></svg>',
+  share: '<svg viewBox="0 0 24 24"><path d="M14 5l6 6-6 6M20 11H10c-3.3 0-6 2.7-6 6v1"/></svg>'
+};
+function srcAvatar(n) {
+  const ini = n.src.split(/\s+/).filter(w => !/^(the|el|la)$/i.test(w)).map(w => w[0]).join('').slice(0, 2).toUpperCase();
+  const hue = parseInt(hash(n.srcId || n.src), 36) % 360;
+  return `<span class="av" style="background:hsl(${hue} 45% 30%);color:hsl(${hue} 80% 85%)">${esc(ini)}</span>`;
+}
+function actionBar(n) {
+  const on = isLiked(n.id);
+  return `<div class="post-act">
+    <button class="act like ${on ? 'on' : ''}" data-like="${n.id}">${ICO.heart}<span>Me gusta</span></button>
+    <button class="act" data-cmt="${n.id}">${ICO.cmt}<span>Comentar</span></button>
+    <button class="act" data-share="${n.id}">${ICO.share}<span>Compartir</span></button></div>`;
+}
+function postCard(n) {
+  return `<article class="post" data-nid="${n.id}">
+    <header class="post-h">${srcAvatar(n)}<div><b>${esc(n.src)}</b><small>${ago(n.date)} ${newsBadges(n)}</small></div></header>
+    <button class="post-main" data-news="${n.id}">
+      ${n.image ? `<div class="post-img">${img(n.image, n.title)}</div>` : ''}
+      <div class="post-txt"><h3 class="nt">${esc(showTitle(n))}</h3>${n.summary ? `<p class="ns">${esc(showSum(n))}</p>` : ''}</div>
+    </button>
+    ${actionBar(n)}
+  </article>`;
+}
+
+/* ---------- Me gusta y recomendaciones (se guardan en el teléfono) ---------- */
+const STOP = new Set(('the a an and or of to in on for with at by from as is are was be its it this that his her their new first look gets sets after over into about than more says said will could would can has have had out up how why what who when where film films movie movies trailer teaser release date star stars cast director review reviews box office exclusive watch netflix '
+  + 'el la los las un una unos unas y o de del al en con por para sin sobre como que se su sus es son fue ser lo le les más mas pero ya este esta estos estas ese esa película películas peli cine estreno estrenos tráiler trailer avance fecha nueva nuevo primer primera crítica critica reseña reparto director serie').split(' '));
+function tokens(n) {
+  const t = n.title || '';
+  const quoted = [...t.matchAll(/[‘'"“«]([^’'"”»]{2,60})[’'"”»]/g)].map(m => '«' + m[1].toLowerCase().trim());
+  const words = (t + ' ' + (n.tTitle || '')).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '')
+    .split(/[^a-z0-9ñ]+/).filter(w => w.length > 2 && !STOP.has(w) && !/^\d+$/.test(w));
+  return [...new Set([...quoted, ...words])];
+}
+let LIKES = LS.get('likes', {});
+const isLiked = id => !!LIKES[id];
+function toggleLike(id, btn) {
+  const n = S.news.find(x => x.id === id);
+  if (LIKES[id]) delete LIKES[id];
+  else if (n) LIKES[id] = { tk: tokens(n), at: Date.now() };
+  LS.set('likes', LIKES);
+  const on = isLiked(id);
+  document.querySelectorAll(`[data-like="${id}"]`).forEach(b => { b.classList.toggle('on', on); if (on) { b.classList.remove('pop'); void b.offsetWidth; b.classList.add('pop'); } });
+  if (on) toast('Te van a aparecer más notas como esta');
+  if (S.tab === 'noticias') paintForYou();
+}
+function docFreq() {
+  const df = {}; S.news.forEach(n => tokens(n).forEach(t => df[t] = (df[t] || 0) + 1)); return df;
+}
+// Puntaje: palabras en común ponderadas por qué tan raras son (las genéricas casi no suman)
+function scoreFn(profile) {
+  const df = docFreq(), N = S.news.length || 1;
+  return n => tokens(n).reduce((a, t) => a + (profile[t] ? profile[t] * Math.log(N / df[t]) * (t[0] === '«' ? 3 : 1) : 0), 0);
+}
+function forYou(exclude = new Set(), max = 10) {
+  const profile = {};
+  Object.values(LIKES).forEach(l => l.tk.forEach(t => profile[t] = (profile[t] || 0) + 1));
+  if (!Object.keys(profile).length) return [];
+  const sc = scoreFn(profile);
+  return S.news.filter(n => !LIKES[n.id] && !exclude.has(n.id)).map(n => [n, sc(n)]).filter(x => x[1] > 2.5)
+    .sort((a, b) => b[1] - a[1]).slice(0, max).map(x => x[0]);
+}
+function related(n, max = 4) {
+  const profile = {}; tokens(n).forEach(t => profile[t] = 1);
+  const sc = scoreFn(profile);
+  return S.news.filter(x => x.id !== n.id).map(x => [x, sc(x)]).filter(x => x[1] > 2.5).sort((a, b) => b[1] - a[1]).slice(0, max).map(x => x[0]);
+}
+function miniCard(n) {
+  return `<button class="mini" data-news="${n.id}" data-nid="${n.id}"><div class="mini-img">${img(n.image, n.title)}</div><span class="src">${esc(n.src)}</span><b class="nt">${esc(showTitle(n))}</b></button>`;
+}
+function paintForYou() {
+  const box = $('#forYouBox'); if (!box) return;
+  const list = forYou();
+  box.innerHTML = list.length ? `<h2 class="sec">Para vos <small>según tus ♥</small></h2><div class="strip">${list.map(miniCard).join('')}</div>` : '';
+  translateList(list);
+}
+function shareNews(id) {
+  const n = S.news.find(x => x.id === id); if (!n) return;
+  const text = `${showTitle(n)}\n${n.link}`;
+  if (window.CriticNative?.share) window.CriticNative.share(text);
+  else if (navigator.share) navigator.share({ title: showTitle(n), url: n.link }).catch(() => {});
+}
+
 function videoCard(v) {
   const tags = (v.kind ? `<span class="badge ${v.kind}">${v.kind === 'sub' ? 'Subtitulado' : 'Doblado'}</span>` : '') + (v.k4 ? '<span class="badge k4">4K</span>' : '');
   const title = v.movie ? v.movie.title : v.title;
@@ -352,12 +440,13 @@ const views = {
     const heroIds = new Set(heroNews.map(n => n.id));
     const newsHero = () => heroHTML(heroNews.map(n => ({ img: n.image, kick: n.src, title: showTitle(n), sub: ago(n.date), attr: `data-news="${n.id}" data-nid="${n.id}"` })));
     const list = S.news.filter(n => (f === 'all' || n.src === f) && !heroIds.has(n.id));
-    V.innerHTML = `<div id="heroBox">${hasTmdb() ? '<div class="hero sk"></div>' : newsHero()}</div><div id="stripBox"></div>
+    V.innerHTML = `<div id="heroBox">${hasTmdb() ? '<div class="hero sk"></div>' : newsHero()}</div><div id="forYouBox"></div><div id="stripBox"></div>
       <h2 class="sec">Últimas noticias <small>${S.news.length} notas</small></h2>
       <div class="chips">${['all', ...srcs].map(s => `<button class="chip ${s === f ? 'on' : ''}" data-fnews="${esc(s)}">${s === 'all' ? 'Todas' : esc(s)}</button>`).join('')}</div>
       <div id="newsBox">${S.news.length ? newsList(list) : skeleton(6)}</div>` + foot();
     // Primero se traducen las destacadas, después la lista
     translateList([...heroNews, ...list.slice(0, 40)]);
+    paintForYou();
     if (!hasTmdb()) return startHero();
     const [np, up] = await Promise.all([nowPlaying().catch(() => []), upcoming().catch(() => [])]);
     if (S.tab !== 'noticias' || !$('#heroBox')) return;
@@ -477,15 +566,39 @@ function closeSheet() { sheet.classList.remove('open'); sheet.setAttribute('aria
 window.addEventListener('popstate', () => { if (sheet.classList.contains('open')) closeSheet(); });
 const back = () => history.back();
 
-async function openNews(id) {
+/* ---------- Comentarios: utterances (se guardan como issues del repo en GitHub, sin servidor propio) ---------- */
+function mountComments(n) {
+  const box = $('#cmts'); if (!box) return;
+  const sc = document.createElement('script');
+  sc.src = 'https://utteranc.es/client.js';
+  sc.async = true;
+  sc.crossOrigin = 'anonymous';
+  sc.setAttribute('repo', 'demarext-vorder/Critic');
+  sc.setAttribute('issue-term', 'Critic · ' + n.id);
+  sc.setAttribute('label', 'comentarios');
+  sc.setAttribute('theme', 'github-dark');
+  box.appendChild(sc);
+}
+
+async function openNews(id, toComments = false) {
   const n = S.news.find(x => x.id === id); if (!n) return;
+  LS.set('lastNews', id);
+  const rel = related(n);
   openSheet(`<div class="article"><div class="article-img">${img(n.image, n.title)}</div><div class="d-pad">
     <div class="meta" style="margin-top:14px"><span class="src">${esc(n.src)}</span><span>${n.date ? new Date(n.date).toLocaleString('es-AR', { dateStyle: 'medium', timeStyle: 'short' }) : ''}</span>${newsBadges(n)}</div>
     <h1 class="nt">${esc(showTitle(n))}</h1><div class="sum ns">${esc(showSum(n))}</div>
     <div class="btns">${n.lang === 'en' ? `<a class="btn" href="${esc(trUrl(n.link))}">Leer nota traducida</a>` : `<a class="btn" href="${esc(n.link)}">Leer nota completa</a>`}
     <a class="btn ghost" href="${esc(n.link)}">${n.lang === 'en' ? 'Original en inglés' : 'Abrir en ' + esc(n.src)}</a></div>
-    <div id="relMovie"></div></div></div>`);
+    ${actionBar(n)}
+    <div id="relMovie"></div>
+    ${rel.length ? `<h2 class="sec">Relacionadas</h2><div class="strip">${rel.map(miniCard).join('')}</div>` : ''}
+    <h2 class="sec" id="cmtTitle">Comentarios</h2>
+    <p class="cmt-help">Para comentar iniciá sesión con tu cuenta de GitHub (es gratis). Los comentarios los ven todos los que usan Critic.</p>
+    <div id="cmts" class="cmts"></div></div></div>`);
   sb.querySelector('.article').dataset.nid = n.id;
+  mountComments(n);
+  translateList(rel);
+  if (toComments) setTimeout(() => $('#cmtTitle')?.scrollIntoView({ behavior: 'smooth' }), 350);
   if (n.lang === 'en' && !n.tTitle && CFG.translate) {
     try { n.tTitle = await translate(n.title); n.tSummary = await translate(n.summary); sb.querySelector('.nt').textContent = n.tTitle; sb.querySelector('.ns').textContent = n.tSummary; } catch {}
   }
@@ -625,6 +738,14 @@ function openSettings() {
 
 /* ---------- Eventos ---------- */
 document.addEventListener('click', e => {
+  const a = e.target.closest('[data-like],[data-cmt],[data-share]');
+  if (a) {
+    e.stopPropagation();
+    if (a.dataset.like) toggleLike(a.dataset.like, a);
+    else if (a.dataset.cmt) { if (sheet.classList.contains('open') && $('#cmts')) $('#cmtTitle').scrollIntoView({ behavior: 'smooth' }); else openNews(a.dataset.cmt, true); }
+    else shareNews(a.dataset.share);
+    return;
+  }
   const t = e.target.closest('[data-tab],[data-news],[data-movie],[data-person],[data-play],[data-close],[data-open],[data-fnews],[data-prov],[data-ftr],[data-cines]');
   if (!t) return;
   const d = t.dataset;
@@ -659,6 +780,11 @@ async function refresh(force) {
 
 render();
 refresh(false);
+if (new URLSearchParams(location.search).has('utterances')) {
+  window.CriticNative?.clearHistory?.();
+  const last = LS.get('lastNews');
+  if (last) setTimeout(() => { openNews(last, true); toast('Sesión iniciada. Ya podés comentar'); }, 400);
+}
 document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - S.newsAt > 15 * 60e3) refresh(false); });
 
 /* ---------- Actualización automática desde GitHub Releases ---------- */

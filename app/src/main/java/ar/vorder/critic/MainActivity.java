@@ -73,6 +73,8 @@ public class MainActivity extends Activity {
         s.setLoadWithOverviewMode(true);
         s.setUseWideViewPort(true);
 
+        android.webkit.CookieManager.getInstance().setAcceptCookie(true);
+        android.webkit.CookieManager.getInstance().setAcceptThirdPartyCookies(web, true);
         web.addJavascriptInterface(new Updater(), "CriticNative");
 
         final WebViewAssetLoader loader = new WebViewAssetLoader.Builder()
@@ -95,6 +97,7 @@ public class MainActivity extends Activity {
                 Uri u = req.getUrl();
                 if (HOST.equals(u.getHost())) return false;
                 if (!req.isForMainFrame()) return false;
+                if (isLoginHost(u.getHost())) return false; // inicio de sesión de GitHub para comentar, dentro de la app
                 openExternal(u);
                 return true;
             }
@@ -131,6 +134,23 @@ public class MainActivity extends Activity {
             try {
                 return getPackageManager().getPackageInfo(getPackageName(), 0).versionCode;
             } catch (Exception e) { return 0; }
+        }
+
+        @JavascriptInterface
+        public void share(final String text) {
+            runOnUiThread(() -> {
+                try {
+                    Intent i = new Intent(Intent.ACTION_SEND);
+                    i.setType("text/plain");
+                    i.putExtra(Intent.EXTRA_TEXT, text);
+                    startActivity(Intent.createChooser(i, "Compartir nota"));
+                } catch (Exception ignored) { }
+            });
+        }
+
+        @JavascriptInterface
+        public void clearHistory() {
+            runOnUiThread(() -> { if (web != null) web.clearHistory(); });
         }
 
         @JavascriptInterface
@@ -208,6 +228,11 @@ public class MainActivity extends Activity {
 
     private void js(final String code) {
         runOnUiThread(() -> { if (web != null) web.evaluateJavascript(code, null); });
+    }
+
+    private static boolean isLoginHost(String h) {
+        if (h == null) return false;
+        return h.equals("utteranc.es") || h.equals("api.utteranc.es") || h.equals("github.com") || h.endsWith(".github.com");
     }
 
     private void exitFullscreen() {
