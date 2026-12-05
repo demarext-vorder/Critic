@@ -6,11 +6,14 @@ import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.graphics.Color;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
+import android.webkit.JavascriptInterface;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -19,7 +22,11 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 
+import androidx.core.content.FileProvider;
 import androidx.webkit.WebViewAssetLoader;
+
+import java.io.File;
+import java.io.FileOutputStream;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -66,6 +73,8 @@ public class MainActivity extends Activity {
         s.setLoadWithOverviewMode(true);
         s.setUseWideViewPort(true);
 
+        web.addJavascriptInterface(new Updater(), "CriticNative");
+
         final WebViewAssetLoader loader = new WebViewAssetLoader.Builder()
                 .setDomain(HOST)
                 .addPathHandler("/assets/", new WebViewAssetLoader.AssetsPathHandler(this))
@@ -111,6 +120,94 @@ public class MainActivity extends Activity {
 
         if (state != null) web.restoreState(state);
         else web.loadUrl("https://" + HOST + "/assets/index.html");
+    }
+
+    /** Actualizador: baja el APK nuevo desde GitHub Releases y abre el instalador de Android. */
+    private class Updater {
+        private volatile boolean downloading = false;
+
+        @JavascriptInterface
+        public int versionCode() {
+            try {
+                return getPackageManager().getPackageInfo(getPackageName(), 0).versionCode;
+            } catch (Exception e) { return 0; }
+        }
+
+        @JavascriptInterface
+        public boolean canInstall() {
+            return Build.VERSION.SDK_INT < 26 || getPackageManager().canRequestPackageInstalls();
+        }
+
+        @JavascriptInterface
+        public void openInstallSettings() {
+            try {
+                startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName())));
+            } catch (Exception e) {
+                try { startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName()))); } catch (Exception ignored) { }
+            }
+        }
+
+        @JavascriptInterface
+        public void download(final String url) {
+            if (downloading || url == null || !url.startsWith("https://")) return;
+            downloading = true;
+            new Thread(() -> {
+                HttpURLConnection c = null;
+                try {
+                    File dir = new File(getCacheDir(), "updates");
+                    dir.mkdirs();
+                    File out = new File(dir, "update.apk");
+                    if (out.exists()) out.delete();
+                    c = (HttpURLConnection) new URL(url).openConnection();
+                    c.setInstanceFollowRedirects(true);
+                    c.setConnectTimeout(15000);
+                    c.setReadTimeout(30000);
+                    c.setRequestProperty("User-Agent", UA);
+                    int code = c.getResponseCode();
+                    if (code != 200) throw new Exception("GitHub respondió " + code);
+                    long total = c.getContentLengthLong();
+                    InputStream in = c.getInputStream();
+                    FileOutputStream fo = new FileOutputStream(out);
+                    byte[] buf = new byte[32768];
+                    long done = 0; int n; int last = -1;
+                    while ((n = in.read(buf)) > 0) {
+                        fo.write(buf, 0, n);
+                        done += n;
+                        if (total > 0) {
+                            int pct = (int) (done * 100 / total);
+                            if (pct != last) { last = pct; js("window.CriticUpd&&CriticUpd.progress(" + pct + ")"); }
+                        }
+                    }
+                    fo.close(); in.close();
+                    if (total > 0 && done != total) throw new Exception("Descarga incompleta");
+                    js("window.CriticUpd&&CriticUpd.done()");
+                } catch (Exception e) {
+                    String m = String.valueOf(e.getMessage()).replace("\\", " ").replace("'", " ");
+                    js("window.CriticUpd&&CriticUpd.fail('" + m + "')");
+                } finally {
+                    if (c != null) c.disconnect();
+                    downloading = false;
+                }
+            }).start();
+        }
+
+        @JavascriptInterface
+        public boolean install() {
+            try {
+                File apk = new File(new File(getCacheDir(), "updates"), "update.apk");
+                if (!apk.exists()) return false;
+                Uri uri = FileProvider.getUriForFile(MainActivity.this, getPackageName() + ".updates", apk);
+                Intent i = new Intent(Intent.ACTION_VIEW);
+                i.setDataAndType(uri, "application/vnd.android.package-archive");
+                i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(i);
+                return true;
+            } catch (Exception e) { return false; }
+        }
+    }
+
+    private void js(final String code) {
+        runOnUiThread(() -> { if (web != null) web.evaluateJavascript(code, null); });
     }
 
     private void exitFullscreen() {

@@ -68,7 +68,7 @@ jobs:
           name: Critic 1.0.${{ github.run_number }}
           body: |
             APK listo para instalar. Descargá **Critic.apk** desde Assets.
-            Firmado con clave privada. Si tenías instalada la v1.0.1, desinstalala primero.
+            La app avisa sola cuando hay versión nueva y se actualiza desde adentro, sin desinstalar.
           files: Critic.apk
           make_latest: true
 

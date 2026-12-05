@@ -609,6 +609,7 @@ function openSettings() {
     <h2 class="sec">Fuentes de noticias</h2>
     ${FEEDS.map(f => { const s = st[f.id]; return `<label class="src-row"><span>${esc(f.name)} <span class="badge">${f.lang.toUpperCase()}</span><br><span class="st ${s ? (s.ok ? 'ok' : 'err') : ''}">${s ? (s.ok ? `${s.n} notas · ${ago(s.at)}` : 'Error: ' + esc(s.err)) : 'sin cargar'}</span></span><input type="checkbox" data-feed="${f.id}" ${CFG.off.includes(f.id) ? '' : 'checked'}></label>`; }).join('')}
     <div class="btns"><button class="btn" id="saveCfg">Guardar</button><button class="btn ghost" id="clearCache">Borrar caché</button></div>
+    ${window.CriticNative ? `<div class="btns"><button class="btn ghost" id="chkUpd">Buscar actualizaciones · v1.0.${window.CriticNative.versionCode()}</button></div>` : ''}
     <div class="foot">Critic usa la API de TMDB pero no está avalada ni certificada por TMDB. Disponibilidad en plataformas provista por JustWatch. IMDb es marca de IMDb.com. Videos de YouTube.</div></div>`);
   $('#saveCfg').onclick = () => {
     CFG.tmdbKey = $('#kT').value.trim(); CFG.omdbKey = $('#kO').value.trim(); CFG.region = $('#kR').value;
@@ -618,6 +619,7 @@ function openSettings() {
     LS.set('cfg', CFG); S.tmdb = {}; S.trailersAt = 0;
     toast('Ajustes guardados'); back(); refresh(true);
   };
+  if ($('#chkUpd')) $('#chkUpd').onclick = () => { CriticUpd.dismissed = false; CriticUpd.check(true); };
   $('#clearCache').onclick = () => { ['news', 'newsAt', 'cs', 'csAt', 'trailers', 'trailersAt', 'tr', 'chmap', 'feedStatus'].forEach(LS.del); location.reload(); };
 }
 
@@ -658,3 +660,64 @@ async function refresh(force) {
 render();
 refresh(false);
 document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - S.newsAt > 15 * 60e3) refresh(false); });
+
+/* ---------- Actualización automática desde GitHub Releases ---------- */
+const REPO = 'demarext-vorder/Critic';
+const CriticUpd = window.CriticUpd = {
+  rel: null, waitPerm: false, checkedAt: 0, dismissed: false,
+  async check(manual) {
+    const N = window.CriticNative; if (!N) return;
+    if (!manual && (this.dismissed || Date.now() - this.checkedAt < 30 * 60e3)) return;
+    this.checkedAt = Date.now();
+    try {
+      const r = await get(`https://api.github.com/repos/${REPO}/releases/latest`, 'json');
+      const num = parseInt(String(r.tag_name || '').split('.').pop(), 10);
+      const apk = (r.assets || []).find(a => /\.apk$/i.test(a.name));
+      if (!apk || !(num > N.versionCode())) { if (manual) toast('Ya tenés la última versión'); return; }
+      this.rel = { num, url: apk.browser_download_url, name: r.name || r.tag_name, size: apk.size };
+      this.show();
+    } catch (e) { if (manual) toast('No pude buscar actualizaciones'); }
+  },
+  show() {
+    let m = $('#upd');
+    if (!m) { m = document.createElement('div'); m.id = 'upd'; m.className = 'upd'; document.body.appendChild(m); }
+    const mb = this.rel.size ? ` · ${(this.rel.size / 1048576).toFixed(1)} MB` : '';
+    m.innerHTML = `<div class="upd-card"><div class="upd-ic">⬆</div><h3>Nueva versión disponible</h3>
+      <p>${esc(this.rel.name)}${mb}<br>Se instala encima de la actual: no perdés tus ajustes.</p>
+      <div class="upd-bar" hidden><i></i></div><p class="upd-st" hidden></p>
+      <div class="btns"><button class="btn" id="updGo">Actualizar ahora</button><button class="btn ghost" id="updLater">Después</button></div></div>`;
+    requestAnimationFrame(() => m.classList.add('on'));
+    $('#updGo').onclick = () => this.start();
+    $('#updLater').onclick = () => { this.dismissed = true; this.close(); };
+  },
+  close() { const m = $('#upd'); if (m) { m.classList.remove('on'); setTimeout(() => m.remove(), 250); } },
+  status(t) { const s = $('#upd .upd-st'); if (s) { s.hidden = false; s.textContent = t; } },
+  start() {
+    $('#upd .btns').hidden = true; $('#upd .upd-bar').hidden = false;
+    this.status('Descargando…'); window.CriticNative.download(this.rel.url);
+  },
+  progress(p) { const b = $('#upd .upd-bar i'); if (b) b.style.width = p + '%'; this.status(`Descargando… ${p}%`); },
+  done() { this.status('Listo. Abriendo el instalador…'); this.install(); },
+  install() {
+    const N = window.CriticNative;
+    if (!N.canInstall()) {
+      this.waitPerm = true;
+      this.status('Activá "Permitir de esta fuente" para Critic y volvé a la app.');
+      return N.openInstallSettings();
+    }
+    this.waitPerm = false;
+    if (!N.install()) this.fail('No se pudo abrir el instalador');
+    else this.status('Tocá "Actualizar" en la ventana de Android.');
+  },
+  fail(msg) {
+    this.status('Error: ' + msg);
+    const b = $('#upd .btns'); if (b) { b.hidden = false; $('#updGo').textContent = 'Reintentar'; }
+    $('#upd .upd-bar').hidden = true;
+  }
+};
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) return;
+  if (CriticUpd.waitPerm && window.CriticNative?.canInstall()) CriticUpd.install();
+  else CriticUpd.check(false);
+});
+setTimeout(() => CriticUpd.check(false), 2500);
