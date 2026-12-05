@@ -1,0 +1,238 @@
+package ar.vorder.critic;
+
+import android.app.Activity;
+import android.content.ActivityNotFoundException;
+import android.content.Intent;
+import android.content.pm.ActivityInfo;
+import android.graphics.Color;
+import android.net.Uri;
+import android.os.Bundle;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowManager;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
+
+import androidx.webkit.WebViewAssetLoader;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.Locale;
+import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+public class MainActivity extends Activity {
+    private static final String HOST = "appassets.androidplatform.net";
+    private static final String UA = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
+
+    private WebView web;
+    private FrameLayout root;
+    private View fullView;
+    private WebChromeClient.CustomViewCallback fullCallback;
+
+    @Override
+    protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        Window w = getWindow();
+        w.setStatusBarColor(Color.parseColor("#0a0a0b"));
+        w.setNavigationBarColor(Color.parseColor("#0a0a0b"));
+
+        root = new FrameLayout(this);
+        root.setBackgroundColor(Color.parseColor("#0a0a0b"));
+        web = new WebView(this);
+        web.setBackgroundColor(Color.parseColor("#0a0a0b"));
+        root.addView(web, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        setContentView(root);
+
+        WebSettings s = web.getSettings();
+        s.setJavaScriptEnabled(true);
+        s.setDomStorageEnabled(true);
+        s.setMediaPlaybackRequiresUserGesture(false);
+        s.setAllowFileAccess(false);
+        s.setAllowContentAccess(false);
+        s.setLoadWithOverviewMode(true);
+        s.setUseWideViewPort(true);
+
+        final WebViewAssetLoader loader = new WebViewAssetLoader.Builder()
+                .setDomain(HOST)
+                .addPathHandler("/assets/", new WebViewAssetLoader.AssetsPathHandler(this))
+                .build();
+
+        web.setWebViewClient(new WebViewClient() {
+            @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest req) {
+                Uri u = req.getUrl();
+                if (HOST.equals(u.getHost()) && "/proxy".equals(u.getPath())) {
+                    return proxy(u.getQueryParameter("u"));
+                }
+                return loader.shouldInterceptRequest(u);
+            }
+
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
+                Uri u = req.getUrl();
+                if (HOST.equals(u.getHost())) return false;
+                if (!req.isForMainFrame()) return false;
+                openExternal(u);
+                return true;
+            }
+        });
+
+        web.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public void onShowCustomView(View view, CustomViewCallback callback) {
+                if (fullView != null) { callback.onCustomViewHidden(); return; }
+                fullView = view;
+                fullCallback = callback;
+                root.addView(view, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                web.setVisibility(View.GONE);
+                getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+                getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN
+                        | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+                setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+            }
+
+            @Override
+            public void onHideCustomView() { exitFullscreen(); }
+        });
+
+        if (state != null) web.restoreState(state);
+        else web.loadUrl("https://" + HOST + "/assets/index.html");
+    }
+
+    private void exitFullscreen() {
+        if (fullView == null) return;
+        root.removeView(fullView);
+        fullView = null;
+        web.setVisibility(View.VISIBLE);
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
+        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+        if (fullCallback != null) fullCallback.onCustomViewHidden();
+        fullCallback = null;
+    }
+
+    private void openExternal(Uri u) {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, u));
+        } catch (ActivityNotFoundException ignored) { }
+    }
+
+    /** Proxy nativo: evita CORS para leer RSS, YouTube, TMDB y el traductor. */
+    private WebResourceResponse proxy(String target) {
+        Map<String, String> headers = new HashMap<>();
+        headers.put("Access-Control-Allow-Origin", "*");
+        headers.put("Cache-Control", "no-store");
+        if (target == null || !(target.startsWith("https://") || target.startsWith("http://"))) {
+            return error(400, "URL inválida", headers);
+        }
+        HttpURLConnection c = null;
+        try {
+            String url = target;
+            int code = 0;
+            for (int i = 0; i < 6; i++) {
+                c = (HttpURLConnection) new URL(url).openConnection();
+                c.setInstanceFollowRedirects(false);
+                c.setConnectTimeout(12000);
+                c.setReadTimeout(20000);
+                c.setRequestProperty("User-Agent", UA);
+                c.setRequestProperty("Accept", "application/rss+xml, application/xml, text/xml, application/json, text/html;q=0.9, */*;q=0.8");
+                c.setRequestProperty("Accept-Language", "es-419,es;q=0.9,en;q=0.8");
+                code = c.getResponseCode();
+                if (code >= 300 && code < 400) {
+                    String loc = c.getHeaderField("Location");
+                    c.disconnect();
+                    if (loc == null) break;
+                    url = new URL(new URL(url), loc).toString();
+                    continue;
+                }
+                break;
+            }
+            if (code >= 300 && code < 400) return error(502, "Demasiadas redirecciones", headers);
+            InputStream in = code >= 400 ? c.getErrorStream() : c.getInputStream();
+            byte[] body = in == null ? new byte[0] : readAll(in);
+            String ct = c.getContentType();
+            String mime = "application/octet-stream";
+            String charset = null;
+            if (ct != null) {
+                String[] parts = ct.split(";");
+                mime = parts[0].trim().toLowerCase(Locale.ROOT);
+                for (String p : parts) {
+                    p = p.trim();
+                    if (p.toLowerCase(Locale.ROOT).startsWith("charset=")) charset = p.substring(8).replace("\"", "").trim();
+                }
+            }
+            boolean text = mime.startsWith("text/") || mime.contains("xml") || mime.contains("json") || mime.contains("javascript");
+            if (text) {
+                if (charset == null) charset = sniffCharset(body);
+                Charset cs;
+                try { cs = Charset.forName(charset); } catch (Exception e) { cs = StandardCharsets.UTF_8; }
+                if (!cs.equals(StandardCharsets.UTF_8)) {
+                    body = new String(body, cs).getBytes(StandardCharsets.UTF_8);
+                }
+                headers.put("Content-Type", mime + "; charset=utf-8");
+            }
+            int status = (code >= 100 && code < 300) || (code >= 400 && code < 600) ? code : 502;
+            return new WebResourceResponse(mime, text ? "utf-8" : null, status, status < 400 ? "OK" : "Error", headers, new ByteArrayInputStream(body));
+        } catch (Exception e) {
+            return error(502, String.valueOf(e.getMessage()), headers);
+        } finally {
+            if (c != null) c.disconnect();
+        }
+    }
+
+    private static String sniffCharset(byte[] body) {
+        String head = new String(body, 0, Math.min(body.length, 400), StandardCharsets.ISO_8859_1);
+        Matcher m = Pattern.compile("encoding=[\"']([A-Za-z0-9_\\-]+)[\"']").matcher(head);
+        if (m.find()) return m.group(1);
+        m = Pattern.compile("charset=[\"']?([A-Za-z0-9_\\-]+)").matcher(head);
+        if (m.find()) return m.group(1);
+        return "UTF-8";
+    }
+
+    private static WebResourceResponse error(int code, String msg, Map<String, String> headers) {
+        return new WebResourceResponse("text/plain", "utf-8", code, "Error", headers,
+                new ByteArrayInputStream(msg.getBytes(StandardCharsets.UTF_8)));
+    }
+
+    private static byte[] readAll(InputStream in) throws java.io.IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[16384];
+        int n;
+        while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+        in.close();
+        return out.toByteArray();
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        web.saveState(out);
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (fullView != null) { exitFullscreen(); return; }
+        if (web.canGoBack()) { web.goBack(); return; }
+        super.onBackPressed();
+    }
+
+    @Override
+    protected void onPause() { super.onPause(); web.onPause(); }
+
+    @Override
+    protected void onResume() { super.onResume(); web.onResume(); }
+}

@@ -1,0 +1,645 @@
+/* CRITIC — noticias de cine en español latino
+   Fuentes: RSS de medios (SensaCine, Espinof, Micropsia, Variety, Deadline, THR, IndieWire, Collider, RogerEbert.com),
+   TMDB (cartelera, estrenos, tráilers oficiales, fichas, filmografías), datos de plataformas de JustWatch (vía TMDB),
+   IMDb (enlaces y puntaje vía OMDb opcional) y el canal de YouTube CriticSight Oficial. */
+'use strict';
+
+/* ---------- Configuración ---------- */
+const LS = {
+  get(k, d) { try { const v = localStorage.getItem('critic.' + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem('critic.' + k, JSON.stringify(v)); } catch { /* sin espacio */ } },
+  del(k) { try { localStorage.removeItem('critic.' + k); } catch {} }
+};
+const BUILD = window.CRITIC_CONFIG || {};
+const DEF = { tmdbKey: '', omdbKey: '', region: 'AR', translate: true, channels: [], off: [] };
+function loadCfg() {
+  const saved = LS.get('cfg', {});
+  const c = Object.assign({}, DEF, saved);
+  if (!c.tmdbKey && BUILD.tmdbKey) c.tmdbKey = BUILD.tmdbKey;
+  if (!c.omdbKey && BUILD.omdbKey) c.omdbKey = BUILD.omdbKey;
+  return c;
+}
+let CFG = loadCfg();
+const LANG = 'es-MX';
+
+const FEEDS = [
+  { id: 'sensacine', name: 'SensaCine', url: 'https://www.sensacine.com/rss/noticias-cine.xml', lang: 'es' },
+  { id: 'espinof', name: 'Espinof', url: 'https://www.espinof.com/index.xml', lang: 'es' },
+  { id: 'variety', name: 'Variety', url: 'https://variety.com/v/film/feed/', lang: 'en' },
+  { id: 'deadline', name: 'Deadline', url: 'https://deadline.com/v/film/feed/', lang: 'en' },
+  { id: 'thr', name: 'The Hollywood Reporter', url: 'https://www.hollywoodreporter.com/c/movies/feed/', lang: 'en' },
+  { id: 'indiewire', name: 'IndieWire', url: 'https://www.indiewire.com/feed/', lang: 'en' },
+  { id: 'collider', name: 'Collider', url: 'https://collider.com/feed/category/movie-news/', lang: 'en' },
+  { id: 'micropsia', name: 'Micropsia', url: 'https://www.micropsiacine.com/feed/', lang: 'es', reviews: true },
+  { id: 'varietyrev', name: 'Variety Críticas', url: 'https://variety.com/v/film/reviews/feed/', lang: 'en', reviews: true },
+  { id: 'ebert', name: 'RogerEbert.com', url: 'https://www.rogerebert.com/feed', lang: 'en', reviews: true }
+];
+const CRITICSIGHT = { name: 'CriticSight Oficial', id: 'UCxnQRFoNbzvbYbnnweyn1tA' };
+
+const RX = {
+  tv: /\b(temporada|season \d|episodio|episode|series? de tv|tv series|showrunner|miniserie|reality show)\b/i,
+  rumor: /\b(rumou?r(es|s)?|reportedly|scoop|insider|leak(ed|s)?|in talks|eyeing|eyed|could return|may return|in early talks|exclusive|exclusiva|filtraci[oó]n|filtrad[oa]s?|seg[uú]n fuentes|estar[ií]a|podr[ií]a (volver|regresar|protagonizar|dirigir|unirse)|en conversaciones|en negociaciones|negocia|rumorea|especula(ci[oó]n|n)?|teor[ií]a)\b/i,
+  review: /\b(review|reviews|cr[ií]tica|rese[ñn]a|an[aá]lisis de)\b/i,
+  stream: /\b(netflix|prime video|amazon prime|disney\+|disney plus|hbo max|\bmax\b|apple tv|paramount\+|mubi|streaming|plataforma)\b/i
+};
+
+/* ---------- Red (a través del proxy nativo de la app) ---------- */
+const PROXY = window.CRITIC_DEV_PROXY || '/proxy?u=';
+async function get(url, type = 'text', timeout = 20000) {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), timeout);
+  try {
+    const r = await fetch(PROXY + encodeURIComponent(url), { signal: ctrl.signal });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return type === 'json' ? await r.json() : await r.text();
+  } finally { clearTimeout(t); }
+}
+async function pool(items, n, fn) {
+  const out = new Array(items.length); let i = 0;
+  await Promise.all(Array.from({ length: Math.min(n, items.length) }, async () => {
+    while (i < items.length) { const k = i++; try { out[k] = await fn(items[k], k); } catch (e) { out[k] = null; } }
+  }));
+  return out;
+}
+
+/* ---------- Utilidades ---------- */
+const $ = (s, r = document) => r.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const strip = h => { if (!h) return ''; const d = new DOMParser().parseFromString(h, 'text/html'); d.querySelectorAll('script,style').forEach(n => n.remove()); return (d.body.textContent || '').replace(/\s+/g, ' ').trim(); };
+const clip = (s, n) => s.length > n ? s.slice(0, n).replace(/\s+\S*$/, '') + '…' : s;
+function hash(s) { let h = 5381; for (let i = 0; i < s.length; i++) h = (h * 33) ^ s.charCodeAt(i); return (h >>> 0).toString(36); }
+function ago(d) {
+  if (!d || isNaN(d)) return '';
+  const m = Math.round((Date.now() - d) / 60000);
+  if (m < 1) return 'ahora'; if (m < 60) return `hace ${m} min`;
+  const h = Math.round(m / 60); if (h < 24) return `hace ${h} h`;
+  const dd = Math.round(h / 24); if (dd < 7) return `hace ${dd} d`;
+  return fmtDate(d);
+}
+function fmtDate(d) { if (!d) return ''; const x = d instanceof Date ? d : new Date(d + (String(d).length === 10 ? 'T12:00:00' : '')); return isNaN(x) ? '' : x.toLocaleDateString('es-AR', { day: 'numeric', month: 'short', year: 'numeric' }); }
+function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('on'), 2600); }
+const FALLBACK = '<div class="fallback"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M4 5h16v14H4zM4 9h16M8 5v4M12 5v4M16 5v4M10 12.5v4l3.5-2z"/></svg></div>';
+function img(src, alt = '') { return src ? `<img loading="lazy" src="${esc(src)}" alt="${esc(alt)}" onerror="this.outerHTML=FALLBACK_HTML">` : FALLBACK; }
+window.FALLBACK_HTML = FALLBACK;
+const TMDB_IMG = (p, s = 'w342') => p ? `https://image.tmdb.org/t/p/${s}${p}` : '';
+
+/* ---------- Traducción (Google Translate) ---------- */
+const TR = LS.get('tr', {});
+let trDirty = false;
+function trSave() { if (!trDirty) return; const keys = Object.keys(TR); if (keys.length > 900) keys.slice(0, keys.length - 700).forEach(k => delete TR[k]); LS.set('tr', TR); trDirty = false; }
+setInterval(trSave, 4000);
+async function translate(text) {
+  if (!text || !CFG.translate) return text;
+  const k = hash(text);
+  if (TR[k]) return TR[k];
+  const url = 'https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=es&dt=t&q=' + encodeURIComponent(text.slice(0, 1800));
+  const j = await get(url, 'json', 12000);
+  const out = (j[0] || []).map(s => s[0]).join('').trim();
+  if (out) { TR[k] = out; trDirty = true; }
+  return out || text;
+}
+function trUrl(link) { return 'https://translate.google.com/translate?sl=auto&tl=es&hl=es-419&u=' + encodeURIComponent(link); }
+
+/* ---------- RSS / Atom ---------- */
+function first(el, ...names) {
+  for (const n of names) {
+    const [p, l] = n.includes(':') ? n.split(':') : [null, n];
+    let x = el.getElementsByTagName(n)[0];
+    if (!x && p) x = el.getElementsByTagNameNS('*', l)[0];
+    if (x) return x;
+  }
+  return null;
+}
+function parseFeed(xml, src) {
+  const doc = new DOMParser().parseFromString(xml, 'text/xml');
+  if (doc.querySelector('parsererror')) throw new Error('XML inválido');
+  const items = [...doc.getElementsByTagName('item')];
+  const entries = items.length ? items : [...doc.getElementsByTagName('entry')];
+  return entries.slice(0, 40).map(it => {
+    const title = strip(first(it, 'title')?.textContent || '');
+    let link = first(it, 'link');
+    link = link ? (link.getAttribute('href') || link.textContent).trim() : '';
+    const dateTxt = first(it, 'pubDate', 'dc:date', 'published', 'updated')?.textContent;
+    const date = dateTxt ? new Date(dateTxt.trim()).getTime() : 0;
+    const html = first(it, 'content:encoded')?.textContent || first(it, 'description', 'summary', 'content', 'media:description')?.textContent || '';
+    let image = '';
+    const enc = [...it.getElementsByTagName('enclosure')].find(e => /image|\.(jpe?g|png|webp)/i.test((e.getAttribute('type') || '') + (e.getAttribute('url') || '')));
+    if (enc) image = enc.getAttribute('url');
+    if (!image) { const mc = [...it.getElementsByTagNameNS('*', 'content')].find(e => e.getAttribute('url') && !/video|audio/.test(e.getAttribute('medium') || e.getAttribute('type') || '')); if (mc) image = mc.getAttribute('url'); }
+    if (!image) { const mt = it.getElementsByTagNameNS('*', 'thumbnail')[0]; if (mt) image = mt.getAttribute('url'); }
+    if (!image) { const m = html.match(/<img[^>]+src=["']([^"']+)["']/i); if (m) image = m[1]; }
+    if (image && image.startsWith('//')) image = 'https:' + image;
+    const vid = first(it, 'yt:videoId')?.textContent || '';
+    return { id: hash(link || title), title, link, date, summary: clip(strip(html), 420), image, src: src.name, srcId: src.id, lang: src.lang, reviewFeed: !!src.reviews, vid };
+  }).filter(x => x.title && x.link);
+}
+
+/* ---------- Estado ---------- */
+const S = {
+  tab: 'noticias',
+  news: LS.get('news', []), newsAt: LS.get('newsAt', 0), feedStatus: LS.get('feedStatus', {}),
+  cs: LS.get('cs', []), csAt: LS.get('csAt', 0),
+  tmdb: {}, trailers: LS.get('trailers', []), trailersAt: LS.get('trailersAt', 0),
+  filter: { news: 'all', prov: null, trailer: 'all', cines: 'now' },
+  loading: false
+};
+
+async function loadNews(force) {
+  if (!force && S.news.length && Date.now() - S.newsAt < 15 * 60e3) return;
+  const active = FEEDS.filter(f => !CFG.off.includes(f.id));
+  const res = await pool(active, 5, async f => {
+    try { const xml = await get(f.url); const items = parseFeed(xml, f); S.feedStatus[f.id] = { ok: true, n: items.length, at: Date.now() }; return items; }
+    catch (e) { S.feedStatus[f.id] = { ok: false, err: String(e.message || e), at: Date.now() }; return []; }
+  });
+  let all = res.flat().filter(Boolean);
+  // Micropsia publica cada crítica en inglés y en español: nos quedamos con la versión en español.
+  all = all.filter(x => !(x.srcId === 'micropsia' && /\bReview\b/.test(x.title)));
+  // Solo cine: afuera lo que es claramente TV.
+  all = all.filter(x => !RX.tv.test(x.title));
+  const seen = new Set();
+  all = all.filter(x => !seen.has(x.link) && seen.add(x.link)).sort((a, b) => b.date - a.date).slice(0, 220);
+  // Conserva traducciones previas
+  const prev = new Map(S.news.map(n => [n.id, n]));
+  all.forEach(n => { const p = prev.get(n.id); if (p && p.tTitle) { n.tTitle = p.tTitle; n.tSummary = p.tSummary; } });
+  if (all.length) { S.news = all; S.newsAt = Date.now(); LS.set('news', all); LS.set('newsAt', S.newsAt); }
+  LS.set('feedStatus', S.feedStatus);
+}
+function classify(n) {
+  const t = (n.title + ' ' + n.summary);
+  return { rumor: RX.rumor.test(n.title) || /\brumor/i.test(t), review: n.reviewFeed || RX.review.test(n.title), stream: RX.stream.test(t) };
+}
+const showTitle = n => n.tTitle || n.title;
+const showSum = n => n.tSummary || n.summary;
+
+/* Traduce en segundo plano lo que está a la vista */
+let trRunning = false;
+async function translateList(list) {
+  if (!CFG.translate || trRunning) return;
+  const todo = list.filter(n => n.lang === 'en' && !n.tTitle).slice(0, 40);
+  if (!todo.length) return;
+  trRunning = true;
+  try {
+    await pool(todo, 4, async n => {
+      try {
+        n.tTitle = await translate(n.title);
+        n.tSummary = n.summary ? await translate(n.summary) : '';
+        document.querySelectorAll(`[data-nid="${n.id}"]`).forEach(el => {
+          const h = el.querySelector('.nt'); if (h) h.textContent = n.tTitle;
+          const p = el.querySelector('.ns'); if (p) p.textContent = n.tSummary;
+          const b = el.querySelector('.badge.tr'); if (b) b.textContent = 'Traducido';
+        });
+      } catch {}
+    });
+    LS.set('news', S.news);
+  } finally { trRunning = false; }
+}
+
+/* ---------- TMDB ---------- */
+const hasTmdb = () => !!CFG.tmdbKey;
+async function tmdb(path, params = {}) {
+  const key = CFG.tmdbKey.trim();
+  const isBearer = key.length > 60;
+  const q = new URLSearchParams(Object.assign({ language: LANG }, params));
+  if (!isBearer) q.set('api_key', key);
+  const url = `https://api.themoviedb.org/3${path}?${q}`;
+  if (S.tmdb[url] && Date.now() - S.tmdb[url].at < 30 * 60e3) return S.tmdb[url].data;
+  let data;
+  if (isBearer) {
+    const r = await fetch(url, { headers: { Authorization: 'Bearer ' + key, accept: 'application/json' } });
+    if (!r.ok) throw new Error('TMDB ' + r.status);
+    data = await r.json();
+  } else data = await get(url, 'json');
+  if (data && data.success === false) throw new Error(data.status_message || 'TMDB error');
+  S.tmdb[url] = { at: Date.now(), data };
+  return data;
+}
+async function nowPlaying() { return (await tmdb('/movie/now_playing', { region: CFG.region, page: 1 })).results || []; }
+async function upcoming() {
+  const today = new Date().toISOString().slice(0, 10);
+  const r = await tmdb('/discover/movie', { region: CFG.region, 'release_date.gte': today, with_release_type: '2|3', sort_by: 'popularity.desc', page: 1 });
+  return (r.results || []).sort((a, b) => (a.release_date || '').localeCompare(b.release_date || ''));
+}
+async function providersList() {
+  const r = await tmdb('/watch/providers/movie', { watch_region: CFG.region });
+  const pri = p => (p.display_priorities && p.display_priorities[CFG.region]) ?? p.display_priority ?? 99;
+  return (r.results || []).sort((a, b) => pri(a) - pri(b)).slice(0, 14);
+}
+async function streamingNew(provId) {
+  const from = new Date(Date.now() - 200 * 864e5).toISOString().slice(0, 10);
+  const p = { watch_region: CFG.region, with_watch_monetization_types: 'flatrate', 'primary_release_date.gte': from, sort_by: 'popularity.desc', 'vote_count.gte': 5 };
+  if (provId) p.with_watch_providers = String(provId);
+  const [a, b] = await Promise.all([tmdb('/discover/movie', p), tmdb('/discover/movie', Object.assign({}, p, { page: 2 }))]);
+  return [...(a.results || []), ...(b.results || [])];
+}
+
+/* Tráilers oficiales en español latino desde TMDB (subtitulados / doblados) */
+function trailerKind(v) {
+  const n = v.name || '';
+  if (/doblad|doblaje|latino(?!.*subt)/i.test(n)) return 'dub';
+  if (/subt[ií]tulad|\bsub\b|subs\b|v\.?o\.?s/i.test(n)) return 'sub';
+  return /espa[ñn]ol/i.test(n) ? 'dub' : 'sub';
+}
+async function loadTrailers(force) {
+  if (!hasTmdb()) return;
+  if (!force && S.trailers.length && Date.now() - S.trailersAt < 60 * 60e3) return;
+  const [np, up] = await Promise.all([nowPlaying().catch(() => []), upcoming().catch(() => [])]);
+  const movies = [...up.slice(0, 20), ...np.slice(0, 20)];
+  const seen = new Set();
+  const lists = await pool(movies, 6, async m => {
+    const r = await tmdb(`/movie/${m.id}/videos`, { language: 'es-MX' });
+    return (r.results || [])
+      .filter(v => v.site === 'YouTube' && /Trailer|Teaser/.test(v.type) && v.iso_3166_1 !== 'ES')
+      .map(v => ({ key: v.key, name: v.name, kind: trailerKind(v), k4: /4k|2160/i.test(v.name) || v.size >= 2160, date: new Date(v.published_at).getTime(), official: v.official, movie: { id: m.id, title: m.title, poster: m.poster_path, backdrop: m.backdrop_path, release: m.release_date } }));
+  });
+  const all = lists.flat().filter(v => v && !seen.has(v.key) && seen.add(v.key)).sort((a, b) => (b.k4 - a.k4) || (b.date - a.date));
+  S.trailers = all; S.trailersAt = Date.now(); LS.set('trailers', all); LS.set('trailersAt', S.trailersAt);
+}
+
+/* ---------- YouTube (CriticSight + canales extra) ---------- */
+async function resolveChannel(handle) {
+  const map = LS.get('chmap', {});
+  const h = handle.replace(/^.*youtube\.com\//, '').replace(/^@?/, '@').trim();
+  if (/^@?UC[\w-]{22}$/.test(h.replace('@', ''))) return h.replace('@', '');
+  if (map[h]) return map[h];
+  const html = await get('https://www.youtube.com/' + h);
+  const m = html.match(/"(?:channelId|externalId|browseId)":"(UC[\w-]{22})"/) || html.match(/channel\/(UC[\w-]{22})/);
+  if (!m) throw new Error('No encontré el canal ' + h);
+  map[h] = m[1]; LS.set('chmap', map); return m[1];
+}
+async function ytFeed(channelId, name) {
+  const xml = await get('https://www.youtube.com/feeds/videos.xml?channel_id=' + channelId);
+  return parseFeed(xml, { id: 'yt-' + channelId, name, lang: 'es' }).map(v => ({ ...v, vid: v.vid || (v.link.match(/v=([\w-]{11})/) || [])[1] }));
+}
+async function loadCS(force) {
+  if (!force && S.cs.length && Date.now() - S.csAt < 20 * 60e3) return;
+  const list = await ytFeed(CRITICSIGHT.id, CRITICSIGHT.name);
+  if (list.length) { S.cs = list; S.csAt = Date.now(); LS.set('cs', list); LS.set('csAt', S.csAt); }
+}
+async function extraChannelVideos() {
+  if (!CFG.channels.length) return [];
+  const lists = await pool(CFG.channels, 3, async h => { const id = await resolveChannel(h); return ytFeed(id, h); });
+  return lists.flat().filter(Boolean).filter(v => /tr[aá]iler|teaser|avance/i.test(v.title));
+}
+
+/* ---------- Componentes ---------- */
+function posterCard(m, extra = '') {
+  const r = m.vote_average ? `<span class="rate">★ ${m.vote_average.toFixed(1)}</span>` : '';
+  return `<button class="poster" data-movie="${m.id}">
+    <div class="pimg">${img(TMDB_IMG(m.poster_path), m.title)}${r}</div>
+    <div class="pt">${esc(m.title)}</div><div class="pd">${extra || fmtDate(m.release_date)}</div></button>`;
+}
+function newsBadges(n) {
+  const c = classify(n); let b = '';
+  if (n.lang === 'en') b += `<span class="badge tr">${n.tTitle ? 'Traducido' : 'Traduciendo…'}</span>`;
+  if (c.rumor) b += '<span class="badge rumor">Rumor</span>';
+  if (c.review) b += '<span class="badge review">Crítica</span>';
+  return b;
+}
+function newsLead(n) {
+  return `<button class="news-lead" data-news="${n.id}" data-nid="${n.id}">
+    <div class="img">${img(n.image, n.title)}</div>
+    <div class="body"><div class="meta"><span class="src">${esc(n.src)}</span><span>${ago(n.date)}</span>${newsBadges(n)}</div>
+    <h3 class="nt">${esc(showTitle(n))}</h3><p class="ns">${esc(showSum(n))}</p></div></button>`;
+}
+function newsRow(n) {
+  return `<button class="news" data-news="${n.id}" data-nid="${n.id}">
+    <div class="thumb">${img(n.image, n.title)}</div>
+    <div><div class="meta"><span class="src">${esc(n.src)}</span><span>${ago(n.date)}</span></div>
+    <h4 class="nt">${esc(showTitle(n))}</h4><div class="meta">${newsBadges(n)}</div></div></button>`;
+}
+function newsList(list, empty = 'No hay notas por ahora.') {
+  if (!list.length) return `<div class="empty"><div class="big">🎞️</div><h3>Sin novedades</h3>${esc(empty)}</div>`;
+  return newsLead(list[0]) + list.slice(1, 80).map(newsRow).join('');
+}
+function videoCard(v) {
+  const tags = (v.kind ? `<span class="badge ${v.kind}">${v.kind === 'sub' ? 'Subtitulado' : 'Doblado'}</span>` : '') + (v.k4 ? '<span class="badge k4">4K</span>' : '');
+  const title = v.movie ? v.movie.title : v.title;
+  const sub = v.movie ? `${esc(v.name)}` : `${ago(v.date)}`;
+  return `<div class="vid">
+    <div class="frame" data-play="${esc(v.key || v.vid)}" data-cc="${v.movie ? 1 : 0}">
+      <img loading="lazy" src="https://i.ytimg.com/vi/${esc(v.key || v.vid)}/hqdefault.jpg" alt="">
+      <div class="play"><span><svg viewBox="0 0 24 24"><path d="M6 4l14 8-14 8z"/></svg></span></div>
+      <div class="tags">${tags}</div></div>
+    <div class="info"><h4>${esc(title)}</h4>
+      <div class="row"><div class="meta">${sub}${v.movie && v.movie.release ? ' · Estreno ' + fmtDate(v.movie.release) : ''}</div>
+      ${v.movie ? `<button class="linkbtn" data-movie="${v.movie.id}">Ficha ›</button>` : `<a class="linkbtn" href="https://www.youtube.com/watch?v=${esc(v.vid)}">YouTube ›</a>`}</div></div></div>`;
+}
+function playIn(frame) {
+  const id = frame.dataset.play;
+  const cc = frame.dataset.cc === '1' ? '&cc_load_policy=1&cc_lang_pref=es-419' : '';
+  frame.innerHTML = `<iframe src="https://www.youtube.com/embed/${encodeURIComponent(id)}?autoplay=1&playsinline=1&rel=0&modestbranding=1&hl=es-419${cc}&vq=hd2160" allow="autoplay; encrypted-media; fullscreen; picture-in-picture" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>`;
+}
+function needKey(what) {
+  return `<div class="empty"><div class="big">🎬</div><h3>Falta conectar TMDB</h3>
+    <p>${esc(what)} sale de la base oficial de TMDB (la misma que usan JustWatch y muchas apps). La clave es gratis.</p>
+    <div class="btns"><a class="btn" href="https://www.themoviedb.org/settings/api">Conseguir clave</a><button class="btn ghost" data-open="settings">Pegar clave</button></div></div>`;
+}
+const skeleton = n => Array.from({ length: n }, () => '<div class="news"><div class="thumb sk"></div><div style="flex:1"><div class="sk" style="height:12px;width:40%;margin:6px 0"></div><div class="sk" style="height:14px;margin:8px 0"></div><div class="sk" style="height:14px;width:70%"></div></div></div>').join('');
+
+/* ---------- Vistas ---------- */
+const V = $('#view');
+const views = {
+  async noticias() {
+    const srcs = [...new Set(S.news.map(n => n.src))];
+    const f = S.filter.news;
+    const list = S.news.filter(n => f === 'all' || n.src === f);
+    const newsHero = () => heroHTML(S.news.filter(n => n.image).slice(0, 6).map(n => ({ img: n.image, kick: n.src, title: showTitle(n), sub: ago(n.date), attr: `data-news="${n.id}"` })));
+    V.innerHTML = `<div id="heroBox">${hasTmdb() ? '<div class="hero sk"></div>' : newsHero()}</div><div id="stripBox"></div>
+      <h2 class="sec">Últimas noticias <small>${S.news.length} notas</small></h2>
+      <div class="chips">${['all', ...srcs].map(s => `<button class="chip ${s === f ? 'on' : ''}" data-fnews="${esc(s)}">${s === 'all' ? 'Todas' : esc(s)}</button>`).join('')}</div>
+      ${S.news.length ? newsList(list) : skeleton(6)}` + foot();
+    translateList(list.slice(0, 40));
+    if (!hasTmdb()) return startHero();
+    const [np, up] = await Promise.all([nowPlaying().catch(() => []), upcoming().catch(() => [])]);
+    if (S.tab !== 'noticias' || !$('#heroBox')) return;
+    const slides = np.filter(m => m.backdrop_path).slice(0, 7);
+    $('#heroBox').innerHTML = slides.length ? heroHTML(slides.map(m => ({ img: TMDB_IMG(m.backdrop_path, 'w1280'), kick: 'En cines', title: m.title, sub: `★ ${m.vote_average?.toFixed(1) || '–'} · ${fmtDate(m.release_date)}`, attr: `data-movie="${m.id}"` }))) : newsHero();
+    if (up.length) $('#stripBox').innerHTML = `<h2 class="sec">Próximos estrenos <small>${esc(CFG.region)}</small></h2><div class="strip">${up.slice(0, 15).map(m => posterCard(m)).join('')}</div>`;
+    startHero();
+  },
+  async cines() {
+    if (!hasTmdb()) { V.innerHTML = needKey('La cartelera y los próximos estrenos'); return; }
+    const mode = S.filter.cines;
+    V.innerHTML = `<h2 class="sec">${mode === 'now' ? 'En cartelera' : 'Próximamente'} <small>${esc(CFG.region)}</small></h2>
+      <div class="chips"><button class="chip ${mode === 'now' ? 'on' : ''}" data-cines="now">En cartelera</button><button class="chip ${mode === 'up' ? 'on' : ''}" data-cines="up">Próximos estrenos</button></div>
+      <div class="grid" id="cg">${'<div class="poster"><div class="pimg sk"></div></div>'.repeat(9)}</div>`;
+    try {
+      const list = mode === 'now' ? await nowPlaying() : await upcoming();
+      $('#cg').innerHTML = list.map(m => posterCard(m)).join('') || '<div class="empty">Sin datos.</div>';
+      const relNews = S.news.filter(n => /estreno|taquilla|box office|cartelera|opening weekend/i.test(n.title)).slice(0, 8);
+      if (relNews.length) V.insertAdjacentHTML('beforeend', `<h2 class="sec">Taquilla y estrenos</h2>${relNews.map(newsRow).join('')}`);
+      translateList(relNews);
+    } catch (e) { $('#cg').innerHTML = `<div class="empty">No pude cargar TMDB: ${esc(e.message)}</div>`; }
+  },
+  async plataformas() {
+    if (!hasTmdb()) { V.innerHTML = needKey('Los estrenos en plataformas (datos de JustWatch)'); return; }
+    V.innerHTML = `<h2 class="sec">Estrenos en plataformas <small>${esc(CFG.region)}</small></h2>
+      <p class="note">Películas recientes que ya están en streaming. Disponibilidad: JustWatch.</p>
+      <div class="chips" id="pchips"><span class="chip sk" style="width:90px">&nbsp;</span><span class="chip sk" style="width:90px">&nbsp;</span></div>
+      <div class="grid" id="pg">${'<div class="poster"><div class="pimg sk"></div></div>'.repeat(9)}</div>`;
+    try {
+      const provs = await providersList();
+      const cur = S.filter.prov;
+      $('#pchips').innerHTML = `<button class="chip ${!cur ? 'on' : ''}" data-prov="">Todas</button>` + provs.map(p => `<button class="chip ${cur == p.provider_id ? 'on' : ''}" data-prov="${p.provider_id}"><img src="${TMDB_IMG(p.logo_path, 'w92')}" alt="">${esc(p.provider_name)}</button>`).join('');
+      const list = await streamingNew(cur);
+      $('#pg').innerHTML = list.map(m => posterCard(m)).join('') || '<div class="empty">Sin resultados para esta plataforma.</div>';
+      const sn = S.news.filter(n => classify(n).stream).slice(0, 10);
+      if (sn.length) V.insertAdjacentHTML('beforeend', `<h2 class="sec">Novedades streaming</h2>${sn.map(newsRow).join('')}`);
+      translateList(sn);
+    } catch (e) { $('#pg').innerHTML = `<div class="empty">No pude cargar plataformas: ${esc(e.message)}</div>`; }
+  },
+  async trailers() {
+    if (!hasTmdb() && !CFG.channels.length) { V.innerHTML = needKey('Los tráilers oficiales en español latino'); return; }
+    const f = S.filter.trailer;
+    V.innerHTML = `<h2 class="sec">Tráilers oficiales <small>español latino</small></h2>
+      <p class="note">Tráilers oficiales de los estrenos, subtitulados o doblados para Latinoamérica. El reproductor usa la máxima calidad disponible (hasta 4K).</p>
+      <div class="chips"><button class="chip ${f === 'all' ? 'on' : ''}" data-ftr="all">Todos</button><button class="chip ${f === 'sub' ? 'on' : ''}" data-ftr="sub">Subtitulados</button><button class="chip ${f === 'dub' ? 'on' : ''}" data-ftr="dub">Doblados</button><button class="chip ${f === 'k4' ? 'on' : ''}" data-ftr="k4">4K</button></div>
+      <div class="vgrid" id="tg">${S.trailers.length ? '' : '<div class="vid"><div class="frame sk"></div></div>'.repeat(3)}</div>`;
+    const paint = () => {
+      const list = S.trailers.filter(v => f === 'all' || (f === 'k4' ? v.k4 : v.kind === f));
+      $('#tg').innerHTML = list.slice(0, 60).map(videoCard).join('') || '<div class="empty">No hay tráilers con ese filtro todavía.</div>';
+    };
+    if (S.trailers.length) paint();
+    try {
+      await loadTrailers();
+      const extra = await extraChannelVideos().catch(() => []);
+      extra.forEach(v => { if (!S.trailers.find(t => t.key === v.vid)) S.trailers.push({ key: v.vid, name: v.title, kind: /doblad|latino/i.test(v.title) ? 'dub' : 'sub', k4: /4k/i.test(v.title), date: v.date, movie: null, title: v.title, vid: v.vid }); });
+      if (S.tab === 'trailers') paint();
+    } catch (e) { if (!S.trailers.length) $('#tg').innerHTML = `<div class="empty">No pude cargar tráilers: ${esc(e.message)}</div>`; }
+  },
+  async rumores() {
+    const list = S.news.filter(n => classify(n).rumor);
+    V.innerHTML = `<h2 class="sec">Rumores y exclusivas</h2>
+      <div class="rumor-banner">⚠️ <div>Información no confirmada oficialmente. Viene de exclusivas e informes de medios de la industria (Deadline, Variety, THR…). Tomala con pinzas.</div></div>
+      ${S.news.length ? newsList(list, 'Todavía no hay rumores en las fuentes.') : skeleton(5)}` + foot();
+    translateList(list);
+  },
+  async criticas() {
+    const list = S.news.filter(n => classify(n).review);
+    V.innerHTML = `<h2 class="sec">Críticas</h2><p class="note">Micropsia (Diego Lerer), RogerEbert.com, Variety, IndieWire, Espinof y más.</p>
+      ${S.news.length ? newsList(list, 'Todavía no hay críticas en las fuentes.') : skeleton(5)}` + foot();
+    translateList(list);
+  },
+  async criticsight() {
+    V.innerHTML = `<h2 class="sec">CriticSight <small>YouTube</small></h2>
+      <p class="note">Las reseñas y noticias más recientes de CriticSight Oficial.</p>
+      <div class="vgrid" id="csg">${S.cs.length ? S.cs.map(videoCard).join('') : '<div class="vid"><div class="frame sk"></div></div>'.repeat(3)}</div>
+      <div class="btns"><a class="btn ghost" href="https://www.youtube.com/channel/${CRITICSIGHT.id}">Abrir canal en YouTube</a></div>`;
+    try { await loadCS(); if (S.tab === 'criticsight') $('#csg').innerHTML = S.cs.map(videoCard).join('') || '<div class="empty">Sin videos.</div>'; }
+    catch (e) { if (!S.cs.length) $('#csg').innerHTML = `<div class="empty">No pude cargar el canal: ${esc(e.message)}</div>`; }
+  }
+};
+function foot() { return `<div class="foot">Fuentes: ${FEEDS.map(f => esc(f.name)).join(' · ')} · TMDB · JustWatch · IMDb · YouTube<br>Traducción automática al español.</div>`; }
+function heroHTML(slides) {
+  if (!slides.length) return '';
+  return `<section class="hero"><div class="hero-track" id="heroT">${slides.map(s => `<button class="hero-slide" ${s.attr}>${img(s.img, s.title)}<div class="hero-cap"><span class="kick">${esc(s.kick)}</span><h3>${esc(s.title)}</h3><p>${esc(s.sub)}</p></div></button>`).join('')}</div><div class="dots" id="heroD">${slides.map((_, i) => `<i class="${i ? '' : 'on'}"></i>`).join('')}</div></section>`;
+}
+let heroTimer;
+function startHero() {
+  clearInterval(heroTimer);
+  const t = $('#heroT'), d = $('#heroD'); if (!t) return;
+  const n = t.children.length; let i = 0;
+  const mark = () => { i = Math.round(t.scrollLeft / t.clientWidth); [...d.children].forEach((x, k) => x.classList.toggle('on', k === i)); };
+  t.addEventListener('scroll', () => { clearTimeout(t._s); t._s = setTimeout(mark, 80); }, { passive: true });
+  heroTimer = setInterval(() => { if (!document.body.contains(t)) return clearInterval(heroTimer); i = (i + 1) % n; t.scrollTo({ left: i * t.clientWidth, behavior: 'smooth' }); }, 5500);
+}
+
+async function render() {
+  document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('active', b.dataset.tab === S.tab));
+  V.style.animation = 'none'; void V.offsetWidth; V.style.animation = '';
+  await views[S.tab]();
+}
+
+/* ---------- Hoja de detalle ---------- */
+const sheet = $('#sheet'), sb = $('#sheetBody');
+const closeBtn = '<button class="sheet-close" data-close><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>';
+function openSheet(html, push = true) {
+  sb.innerHTML = closeBtn + html; sheet.scrollTop = 0;
+  sheet.classList.add('open'); sheet.setAttribute('aria-hidden', 'false');
+  if (push) history.pushState({ sheet: 1 }, '');
+}
+function closeSheet() { sheet.classList.remove('open'); sheet.setAttribute('aria-hidden', 'true'); setTimeout(() => { if (!sheet.classList.contains('open')) sb.innerHTML = ''; }, 400); }
+window.addEventListener('popstate', () => { if (sheet.classList.contains('open')) closeSheet(); });
+const back = () => history.back();
+
+async function openNews(id) {
+  const n = S.news.find(x => x.id === id); if (!n) return;
+  openSheet(`<div class="article"><div class="article-img">${img(n.image, n.title)}</div><div class="d-pad">
+    <div class="meta" style="margin-top:14px"><span class="src">${esc(n.src)}</span><span>${n.date ? new Date(n.date).toLocaleString('es-AR', { dateStyle: 'medium', timeStyle: 'short' }) : ''}</span>${newsBadges(n)}</div>
+    <h1 class="nt">${esc(showTitle(n))}</h1><div class="sum ns">${esc(showSum(n))}</div>
+    <div class="btns">${n.lang === 'en' ? `<a class="btn" href="${esc(trUrl(n.link))}">Leer nota traducida</a>` : `<a class="btn" href="${esc(n.link)}">Leer nota completa</a>`}
+    <a class="btn ghost" href="${esc(n.link)}">${n.lang === 'en' ? 'Original en inglés' : 'Abrir en ' + esc(n.src)}</a></div>
+    <div id="relMovie"></div></div></div>`);
+  sb.querySelector('.article').dataset.nid = n.id;
+  if (n.lang === 'en' && !n.tTitle && CFG.translate) {
+    try { n.tTitle = await translate(n.title); n.tSummary = await translate(n.summary); sb.querySelector('.nt').textContent = n.tTitle; sb.querySelector('.ns').textContent = n.tSummary; } catch {}
+  }
+  // Intenta vincular la nota con una película (para ver ficha, tráiler y filmografía)
+  if (hasTmdb()) {
+    const m = (n.title.match(/[‘'"“«]([^’'"”»]{2,60})[’'"”»]/) || [])[1];
+    if (m) try {
+      const r = await tmdb('/search/movie', { query: m, region: CFG.region });
+      const hit = (r.results || [])[0];
+      if (hit && $('#relMovie')) $('#relMovie').innerHTML = `<h2 class="sec">Película relacionada</h2><div class="strip">${posterCard(hit)}</div>`;
+    } catch {}
+  }
+}
+
+async function openMovie(id) {
+  if (!hasTmdb()) return toast('Conectá TMDB en Ajustes para ver fichas');
+  openSheet(`<div class="d-hero sk"></div><div class="d-pad"><div class="sk" style="height:30px;width:60%;margin:20px 0"></div><div class="sk" style="height:80px"></div></div>`);
+  try {
+    const m = await tmdb(`/movie/${id}`, { append_to_response: 'credits,videos,release_dates,external_ids,similar,watch/providers', include_video_language: 'es,en,null' });
+    let overview = m.overview;
+    if (!overview) { const en = await tmdb(`/movie/${id}`, { language: 'en-US' }); overview = en.overview ? await translate(en.overview).catch(() => en.overview) : ''; }
+    const rd = (m.release_dates?.results || []).find(r => r.iso_3166_1 === CFG.region);
+    const local = rd?.release_dates?.find(d => d.type === 3) || rd?.release_dates?.[0];
+    const cert = rd?.release_dates?.find(d => d.certification)?.certification;
+    const dir = (m.credits?.crew || []).filter(c => c.job === 'Director');
+    const vids = (m.videos?.results || []).filter(v => v.site === 'YouTube' && /Trailer|Teaser/.test(v.type));
+    const esV = vids.filter(v => v.iso_639_1 === 'es' && v.iso_3166_1 !== 'ES');
+    const best = esV.find(v => trailerKind(v) === 'sub') || esV[0] || vids.find(v => v.iso_639_1 === 'en') || vids[0];
+    const wp = m['watch/providers']?.results?.[CFG.region];
+    const imdbId = m.external_ids?.imdb_id || m.imdb_id;
+    const provBlock = wp && (wp.flatrate || wp.rent || wp.buy) ? `<h2 class="sec">Dónde verla</h2>
+      ${[['flatrate', 'Suscripción'], ['rent', 'Alquiler'], ['buy', 'Compra']].filter(([k]) => wp[k]).map(([k, l]) => `<div class="meta" style="margin:10px 0 8px">${l}</div><div class="provs">${wp[k].map(p => `<span class="prov"><img src="${TMDB_IMG(p.logo_path, 'w92')}" alt="">${esc(p.provider_name)}</span>`).join('')}</div>`).join('')}
+      <div class="attr">Datos de disponibilidad: <a href="https://www.justwatch.com/${CFG.region.toLowerCase()}/buscar?q=${encodeURIComponent(m.title)}">JustWatch</a></div>` : '';
+    openSheet(`<div class="d-hero">${img(TMDB_IMG(m.backdrop_path, 'w1280'), m.title)}</div>
+      <div class="d-head"><div class="pimg">${img(TMDB_IMG(m.poster_path, 'w342'), m.title)}</div>
+      <div class="d-tit"><h1>${esc(m.title)}</h1>${m.original_title !== m.title ? `<div class="orig">${esc(m.original_title)}</div>` : ''}
+      <div class="meta" style="margin-top:6px">${dir.length ? 'Dirigida por ' + dir.map(d => `<button class="src" data-person="${d.id}">${esc(d.name)}</button>`).join(', ') : ''}</div></div></div>
+      <div class="d-pad">
+        <div class="facts">
+          ${local ? `<span class="fact">Estreno ${esc(CFG.region)}: <b>${fmtDate(local.release_date.slice(0, 10))}</b></span>` : m.release_date ? `<span class="fact">Estreno: <b>${fmtDate(m.release_date)}</b></span>` : ''}
+          ${m.runtime ? `<span class="fact"><b>${Math.floor(m.runtime / 60)}h ${m.runtime % 60}m</b></span>` : ''}
+          ${cert ? `<span class="fact">Calificación: <b>${esc(cert)}</b></span>` : ''}
+          ${(m.genres || []).map(g => `<span class="fact">${esc(g.name)}</span>`).join('')}
+        </div>
+        <div class="scores"><div class="score"><div class="v">${m.vote_average ? m.vote_average.toFixed(1) : '–'}</div><div class="l">TMDB · ${m.vote_count || 0} votos</div></div>
+          ${imdbId ? `<a class="score imdb" href="https://www.imdb.com/title/${imdbId}/" style="text-decoration:none"><div class="v" id="imdbV">IMDb</div><div class="l">Ver en IMDb ›</div></a>` : ''}</div>
+        ${m.tagline ? `<p style="color:var(--gold);font-style:italic;margin:4px 0 10px">“${esc(m.tagline)}”</p>` : ''}
+        <div class="overview">${esc(overview || 'Sin sinopsis disponible.')}</div>
+        ${best ? `<h2 class="sec">Tráiler <small>${best.iso_639_1 === 'es' ? (trailerKind(best) === 'sub' ? 'subtitulado' : 'doblado') : 'original · subtítulos auto'}</small></h2>${videoCard({ key: best.key, name: best.name, kind: best.iso_639_1 === 'es' ? trailerKind(best) : null, movie: null, title: best.name, vid: best.key, date: new Date(best.published_at).getTime() }).replace('data-cc="0"', 'data-cc="1"')}` : ''}
+        ${provBlock}
+        ${(m.credits?.cast || []).length ? `<h2 class="sec">Reparto</h2><div class="cast">${m.credits.cast.slice(0, 16).map(c => `<button class="person" data-person="${c.id}"><div class="ph">${img(TMDB_IMG(c.profile_path, 'w185'), c.name)}</div><div class="n">${esc(c.name)}</div><div class="c">${esc(c.character || '')}</div></button>`).join('')}</div>` : ''}
+        ${(m.similar?.results || []).length ? `<h2 class="sec">Si te gustó…</h2><div class="strip">${m.similar.results.slice(0, 12).map(x => posterCard(x)).join('')}</div>` : ''}
+        <div class="foot">Datos: TMDB${wp ? ' · JustWatch' : ''}${imdbId ? ' · IMDb' : ''}</div>
+      </div>`, false);
+    if (imdbId && CFG.omdbKey) {
+      get(`https://www.omdbapi.com/?i=${imdbId}&apikey=${encodeURIComponent(CFG.omdbKey)}`, 'json').then(o => {
+        const el = $('#imdbV'); if (el && o && o.imdbRating && o.imdbRating !== 'N/A') { el.textContent = o.imdbRating; el.nextElementSibling.textContent = 'IMDb · ' + (o.imdbVotes || '') + ' votos'; }
+      }).catch(() => {});
+    }
+  } catch (e) { openSheet(`<div class="d-pad" style="padding-top:80px"><div class="empty">No pude cargar la ficha: ${esc(e.message)}</div></div>`, false); }
+}
+
+async function openPerson(id) {
+  openSheet(`<div class="d-pad" style="padding-top:80px"><div class="sk" style="height:200px"></div></div>`);
+  try {
+    const p = await tmdb(`/person/${id}`, { append_to_response: 'movie_credits,external_ids' });
+    let bio = p.biography;
+    if (!bio) { const en = await tmdb(`/person/${id}`, { language: 'en-US' }); bio = en.biography ? await translate(en.biography.slice(0, 1500)).catch(() => en.biography) : ''; }
+    const credits = [...(p.movie_credits?.cast || []), ...(p.movie_credits?.crew || []).filter(c => ['Director', 'Screenplay', 'Writer'].includes(c.job))];
+    const seen = new Set();
+    const films = credits.filter(c => c.poster_path && !seen.has(c.id) && seen.add(c.id));
+    const known = [...films].sort((a, b) => b.vote_count - a.vote_count).slice(0, 12);
+    const chrono = [...films].sort((a, b) => (b.release_date || '9999').localeCompare(a.release_date || '9999'));
+    const bg = known[0]?.backdrop_path;
+    openSheet(`<div class="d-hero">${img(TMDB_IMG(bg, 'w1280'), p.name)}</div>
+      <div class="d-head"><div class="pimg">${img(TMDB_IMG(p.profile_path, 'w342'), p.name)}</div>
+      <div class="d-tit"><h1>${esc(p.name)}</h1><div class="orig">${esc(p.known_for_department === 'Directing' ? 'Dirección' : p.known_for_department === 'Acting' ? 'Actuación' : p.known_for_department || '')}</div>
+      <div class="meta" style="margin-top:6px">${p.birthday ? 'Nació el ' + fmtDate(p.birthday) : ''}${p.place_of_birth ? ' · ' + esc(p.place_of_birth) : ''}</div></div></div>
+      <div class="d-pad">
+        <div class="facts"><span class="fact"><b>${films.length}</b> películas</span>${p.external_ids?.imdb_id ? `<a class="fact" href="https://www.imdb.com/name/${p.external_ids.imdb_id}/" style="text-decoration:none">IMDb ›</a>` : ''}</div>
+        ${bio ? `<div class="overview" style="margin-top:12px">${esc(clip(bio, 900))}</div>` : ''}
+        <h2 class="sec">Conocido por</h2><div class="strip">${known.map(m => posterCard(m, esc(m.character || m.job || ''))).join('')}</div>
+        <h2 class="sec">Filmografía <small>${films.length}</small></h2><div class="grid">${chrono.slice(0, 60).map(m => posterCard(m, (m.release_date || 'Próximamente').slice(0, 4) + (m.character ? ' · ' + esc(m.character) : m.job ? ' · ' + esc(m.job) : ''))).join('')}</div>
+      </div>`, false);
+  } catch (e) { openSheet(`<div class="d-pad" style="padding-top:80px"><div class="empty">No pude cargar: ${esc(e.message)}</div></div>`, false); }
+}
+
+function openSearch() {
+  if (!hasTmdb()) return openSettings();
+  openSheet(`<div class="d-pad" style="padding-top:calc(70px + var(--safe-top))"><h2 class="sec">Buscar</h2>
+    <input class="search-in" id="sq" type="search" placeholder="Película, actor o director…" autocomplete="off">
+    <div id="sr" style="margin-top:16px"></div></div>`);
+  const q = $('#sq'); setTimeout(() => q.focus(), 350);
+  let t;
+  q.addEventListener('input', () => {
+    clearTimeout(t); t = setTimeout(async () => {
+      const v = q.value.trim(); if (v.length < 2) return ($('#sr').innerHTML = '');
+      try {
+        const r = await tmdb('/search/multi', { query: v, include_adult: false });
+        const res = (r.results || []).filter(x => x.media_type === 'movie' || x.media_type === 'person');
+        const movies = res.filter(x => x.media_type === 'movie'), people = res.filter(x => x.media_type === 'person' && x.profile_path);
+        $('#sr').innerHTML = (people.length ? `<div class="cast" style="margin-bottom:14px">${people.slice(0, 10).map(c => `<button class="person" data-person="${c.id}"><div class="ph">${img(TMDB_IMG(c.profile_path, 'w185'), c.name)}</div><div class="n">${esc(c.name)}</div></button>`).join('')}</div>` : '') +
+          `<div class="grid">${movies.map(m => posterCard(m, (m.release_date || '').slice(0, 4))).join('')}</div>` || '<div class="empty">Sin resultados.</div>';
+      } catch (e) { $('#sr').innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+    }, 350);
+  });
+}
+
+function openSettings() {
+  const st = S.feedStatus;
+  openSheet(`<div class="d-pad" style="padding-top:calc(70px + var(--safe-top))"><h2 class="sec">Ajustes</h2>
+    <div class="field"><label>Clave de TMDB</label><input type="text" id="kT" value="${esc(CFG.tmdbKey)}" placeholder="API Key (v3) o token de lectura" autocomplete="off">
+      <small>Necesaria para cartelera, plataformas, tráilers y fichas. Gratis en <a href="https://www.themoviedb.org/settings/api">themoviedb.org › Ajustes › API</a>.</small></div>
+    <div class="field"><label>Clave de OMDb (opcional)</label><input type="text" id="kO" value="${esc(CFG.omdbKey)}" placeholder="Para mostrar el puntaje de IMDb" autocomplete="off">
+      <small>Gratis en <a href="https://www.omdbapi.com/apikey.aspx">omdbapi.com</a>. Sin ella, la ficha igual enlaza a IMDb.</small></div>
+    <div class="field"><label>País</label><select id="kR">${[['AR', 'Argentina'], ['MX', 'México'], ['CL', 'Chile'], ['CO', 'Colombia'], ['PE', 'Perú'], ['UY', 'Uruguay'], ['US', 'Estados Unidos'], ['ES', 'España']].map(([c, n]) => `<option value="${c}" ${CFG.region === c ? 'selected' : ''}>${n}</option>`).join('')}</select>
+      <small>Define cartelera, fechas de estreno y plataformas disponibles.</small></div>
+    <label class="sw"><span><b>Traducir al español</b><br><small style="color:var(--dim)">Notas de medios en inglés</small></span><input type="checkbox" id="kTr" ${CFG.translate ? 'checked' : ''}></label>
+    <div class="field"><label>Canales extra de tráilers (YouTube)</label><textarea id="kC" rows="3" placeholder="@canal1&#10;@canal2">${esc(CFG.channels.join('\n'))}</textarea>
+      <small>Un canal por línea (por ejemplo, canales oficiales de estudios en Latinoamérica). Se toman solo los videos con "tráiler" o "teaser" en el título.</small></div>
+    <h2 class="sec">Fuentes de noticias</h2>
+    ${FEEDS.map(f => { const s = st[f.id]; return `<label class="src-row"><span>${esc(f.name)} <span class="badge">${f.lang.toUpperCase()}</span><br><span class="st ${s ? (s.ok ? 'ok' : 'err') : ''}">${s ? (s.ok ? `${s.n} notas · ${ago(s.at)}` : 'Error: ' + esc(s.err)) : 'sin cargar'}</span></span><input type="checkbox" data-feed="${f.id}" ${CFG.off.includes(f.id) ? '' : 'checked'}></label>`; }).join('')}
+    <div class="btns"><button class="btn" id="saveCfg">Guardar</button><button class="btn ghost" id="clearCache">Borrar caché</button></div>
+    <div class="foot">Critic usa la API de TMDB pero no está avalada ni certificada por TMDB. Disponibilidad en plataformas provista por JustWatch. IMDb es marca de IMDb.com. Videos de YouTube.</div></div>`);
+  $('#saveCfg').onclick = () => {
+    CFG.tmdbKey = $('#kT').value.trim(); CFG.omdbKey = $('#kO').value.trim(); CFG.region = $('#kR').value;
+    CFG.translate = $('#kTr').checked;
+    CFG.channels = $('#kC').value.split(/\n+/).map(s => s.trim()).filter(Boolean);
+    CFG.off = [...document.querySelectorAll('[data-feed]')].filter(c => !c.checked).map(c => c.dataset.feed);
+    LS.set('cfg', CFG); S.tmdb = {}; S.trailersAt = 0;
+    toast('Ajustes guardados'); back(); refresh(true);
+  };
+  $('#clearCache').onclick = () => { ['news', 'newsAt', 'cs', 'csAt', 'trailers', 'trailersAt', 'tr', 'chmap', 'feedStatus'].forEach(LS.del); location.reload(); };
+}
+
+/* ---------- Eventos ---------- */
+document.addEventListener('click', e => {
+  const t = e.target.closest('[data-tab],[data-news],[data-movie],[data-person],[data-play],[data-close],[data-open],[data-fnews],[data-prov],[data-ftr],[data-cines]');
+  if (!t) return;
+  const d = t.dataset;
+  if (d.tab) { if (S.tab !== d.tab) { S.tab = d.tab; window.scrollTo(0, 0); render(); } t.scrollIntoView({ inline: 'center', behavior: 'smooth', block: 'nearest' }); }
+  else if (d.close !== undefined) back();
+  else if (d.play) { e.preventDefault(); playIn(t); }
+  else if (d.person) { e.stopPropagation(); openPerson(d.person); }
+  else if (d.movie) openMovie(d.movie);
+  else if (d.news) openNews(d.news);
+  else if (d.open === 'settings') openSettings();
+  else if (d.fnews !== undefined) { S.filter.news = d.fnews; render(); }
+  else if (d.prov !== undefined) { S.filter.prov = d.prov || null; render(); }
+  else if (d.ftr) { S.filter.trailer = d.ftr; render(); }
+  else if (d.cines) { S.filter.cines = d.cines; render(); }
+});
+$('#btnSettings').onclick = openSettings;
+$('#btnSearch').onclick = openSearch;
+$('#btnRefresh').onclick = () => refresh(true);
+
+async function refresh(force) {
+  const b = $('#btnRefresh'); b.classList.add('spin');
+  try {
+    await Promise.all([
+      loadNews(force).then(() => { if (['noticias', 'rumores', 'criticas'].includes(S.tab)) render(); }),
+      force ? loadCS(true).catch(() => {}) : Promise.resolve(),
+      force && hasTmdb() ? (S.tmdb = {}, loadTrailers(true).catch(() => {})) : Promise.resolve()
+    ]);
+    if (force) { await render(); toast('Actualizado'); }
+  } catch (e) { toast('Sin conexión: ' + e.message); }
+  finally { b.classList.remove('spin'); }
+}
+
+render();
+refresh(false);
+document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - S.newsAt > 15 * 60e3) refresh(false); });

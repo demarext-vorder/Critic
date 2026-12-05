@@ -1,0 +1,54 @@
+name: Compilar APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Inyectar claves (opcional, desde Secrets)
+        env:
+          TMDB_KEY: ${{ secrets.TMDB_KEY }}
+          OMDB_KEY: ${{ secrets.OMDB_KEY }}
+        run: |
+          if [ -n "$TMDB_KEY" ] || [ -n "$OMDB_KEY" ]; then
+            printf 'window.CRITIC_CONFIG = { tmdbKey: "%s", omdbKey: "%s" };\n' "$TMDB_KEY" "$OMDB_KEY" > app/src/main/assets/config.js
+            echo "Claves inyectadas"
+          fi
+
+      - name: Compilar
+        run: gradle assembleRelease --no-daemon --stacktrace
+
+      - name: Renombrar APK
+        run: cp app/build/outputs/apk/release/app-release.apk Critic.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Critic-APK
+          path: Critic.apk
+
+      - name: Publicar release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: Critic 1.0.${{ github.run_number }}
+          body: APK listo para instalar. Descargá **Critic.apk** desde Assets.
+          files: Critic.apk
+          make_latest: true
