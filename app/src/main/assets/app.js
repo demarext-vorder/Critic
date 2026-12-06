@@ -347,11 +347,48 @@ function paintTrailers() {
 }
 function openTrailer(vid) {
   const v = S.ytTr.find(x => x.vid === vid); if (!v) return;
-  openSheet(`<div class="vid" style="border-radius:0;margin:0"><div class="frame" data-play="${esc(vid)}" data-cc="1"></div></div>
-    <div class="d-pad"><div class="meta" style="margin-top:14px"><span class="src">${esc(v.ch)}</span><span>${ago(v.date)}</span><span class="badge">${TT_LABEL[v.type]}</span></div>
-    <h1 style="font-size:21px;line-height:1.3;margin:10px 0 14px">${esc(cleanTrailerTitle(v.title))}</h1>
-    <a class="read-link" href="https://www.youtube.com/watch?v=${esc(vid)}">Ver en YouTube <svg viewBox="0 0 24 24"><path d="M7 17L17 7M9 7h8v8"/></svg></a></div>`);
-  playIn($('#sheetBody .frame'));
+  const src = `https://www.youtube.com/embed/${encodeURIComponent(vid)}?autoplay=1&playsinline=1&rel=0&modestbranding=1&hl=es-419&cc_load_policy=1&cc_lang_pref=es-419&enablejsapi=1&fs=0`;
+  openSheet(`<div class="tr-view">
+    <div class="tr-head"><div class="meta"><span class="src">${esc(v.ch)}</span><span>${ago(v.date)}</span><span class="badge">${TT_LABEL[v.type]}</span></div>
+    <h1>${esc(cleanTrailerTitle(v.title))}</h1></div>
+    <div class="tr-player" id="trPlayer">
+      <iframe id="trFrame" src="${src}" allow="autoplay; encrypted-media; picture-in-picture" referrerpolicy="strict-origin-when-cross-origin"></iframe>
+      <div class="tr-touch" id="trTouch"></div><div class="tr-fb" id="trFb"></div>
+    </div>
+    <p class="tr-hint">Deslizá el video hacia abajo para cerrarlo · hacia arriba para verlo en pantalla completa</p>
+    <div class="d-pad"><a class="read-link" href="https://www.youtube.com/watch?v=${esc(vid)}">Ver en YouTube <svg viewBox="0 0 24 24"><path d="M7 17L17 7M9 7h8v8"/></svg></a></div></div>`, true, false);
+  trGestures();
+}
+/* Gestos tipo YouTube sobre el video: tocar = pausa/sigue, deslizar ↓ = cerrar (o salir de pantalla completa), deslizar ↑ = pantalla completa */
+function ytCmd(func) { const f = $('#trFrame'); if (f) f.contentWindow.postMessage(JSON.stringify({ event: 'command', func, args: [] }), '*'); }
+function trFeedback(icon) {
+  const fb = $('#trFb'); if (!fb) return;
+  fb.innerHTML = icon; fb.classList.remove('on'); void fb.offsetWidth; fb.classList.add('on');
+}
+function trGestures() {
+  const pad = $('#trTouch'), player = $('#trPlayer'); if (!pad) return;
+  let y0 = 0, x0 = 0, dy = 0, moving = false, playing = true;
+  pad.addEventListener('touchstart', e => { const t = e.touches[0]; y0 = t.clientY; x0 = t.clientX; dy = 0; moving = true; sheet.style.transition = 'none'; }, { passive: true });
+  pad.addEventListener('touchmove', e => {
+    if (!moving) return;
+    const t = e.touches[0]; dy = t.clientY - y0;
+    if (Math.abs(dy) > Math.abs(t.clientX - x0)) e.preventDefault();
+    if (!document.fullscreenElement && dy > 0) sheet.style.transform = `translateY(${dy}px)`;
+  }, { passive: false });
+  pad.addEventListener('touchend', () => {
+    moving = false; sheet.style.transition = '';
+    const full = !!document.fullscreenElement;
+    if (dy > 90) {
+      if (full) { document.exitFullscreen?.(); sheet.style.transform = ''; }
+      else { ytCmd('pauseVideo'); sheet.style.transform = 'translateY(100%)'; back(); setTimeout(() => { sheet.style.transform = ''; }, 450); }
+    } else if (dy < -70 && !full) {
+      sheet.style.transform = '';
+      (player.requestFullscreen || player.webkitRequestFullscreen)?.call(player);
+    } else {
+      sheet.style.transform = '';
+      if (Math.abs(dy) < 10) { playing = !playing; ytCmd(playing ? 'playVideo' : 'pauseVideo'); trFeedback(playing ? '▶' : '❚❚'); }
+    }
+  });
 }
 
 /* ---------- Componentes ---------- */
@@ -627,13 +664,14 @@ async function render() {
 /* ---------- Hoja de detalle ---------- */
 const sheet = $('#sheet'), sb = $('#sheetBody');
 const closeBtn = '<button class="sheet-close" data-close><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>';
-function openSheet(html, push = true) {
-  sb.innerHTML = closeBtn + html; sheet.scrollTop = 0;
+function openSheet(html, push = true, withClose = true) {
+  sheet.style.transform = ''; sheet.style.transition = '';
+  sb.innerHTML = (withClose ? closeBtn : '') + html; sheet.scrollTop = 0;
   sheet.classList.add('open'); sheet.setAttribute('aria-hidden', 'false');
   if (push) history.pushState({ sheet: 1 }, '');
 }
 function closeSheet() { sheet.classList.remove('open'); sheet.setAttribute('aria-hidden', 'true'); setTimeout(() => { if (!sheet.classList.contains('open')) sb.innerHTML = ''; }, 400); }
-window.addEventListener('popstate', () => { if (sheet.classList.contains('open')) closeSheet(); });
+window.addEventListener('popstate', () => { if (document.fullscreenElement) document.exitFullscreen?.(); if (sheet.classList.contains('open')) closeSheet(); });
 const back = () => history.back();
 
 /* ---------- Comentarios propios ----------
