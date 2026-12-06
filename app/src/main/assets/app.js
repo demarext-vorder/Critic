@@ -338,12 +338,10 @@ function trCard(v) {
 }
 function paintTrailers() {
   const box = $('#trBox'); if (!box) return;
-  const f = S.filter.ytr || 'all';
-  const list = S.ytTr.filter(v => f === 'all' || v.type === f).slice(0, 20);
+  const list = S.ytTr.slice(0, 20);
   if (!S.ytTr.length) { box.innerHTML = `<h2 class="sec">Últimos tráilers</h2><div class="strip">${'<div class="trc"><div class="trc-img sk"></div></div>'.repeat(3)}</div>`; return; }
   box.innerHTML = `<h2 class="sec">Últimos tráilers</h2>
-    <div class="chips">${[['all', 'Todos'], ['peli', 'Películas'], ['serie', 'Series'], ['doc', 'Documentales']].map(([k, l]) => `<button class="chip ${k === f ? 'on' : ''}" data-ytrf="${k}">${l}</button>`).join('')}</div>
-    <div class="strip">${list.length ? list.map(trCard).join('') : '<div class="cmt-empty">No hay tráilers de este tipo por ahora.</div>'}</div>`;
+    <div class="strip">${list.map(trCard).join('')}</div>`;
 }
 // Subtítulos: apagados si el video está en español; prendidos si está en versión original (inglés, etc.)
 function trailerNeedsCC(v) {
@@ -1033,8 +1031,8 @@ function openSettings() {
 
 /* ---------- Eventos ---------- */
 document.addEventListener('click', e => {
-  const y = e.target.closest('[data-ytr],[data-ytrf]');
-  if (y) { if (y.dataset.ytr) openTrailer(y.dataset.ytr); else { S.filter.ytr = y.dataset.ytrf; paintTrailers(); } return; }
+  const y = e.target.closest('[data-ytr]');
+  if (y) { openTrailer(y.dataset.ytr); return; }
   const a = e.target.closest('[data-like],[data-cmt],[data-share]');
   if (a) {
     e.stopPropagation();
