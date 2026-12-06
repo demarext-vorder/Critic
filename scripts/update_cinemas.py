@@ -8,18 +8,18 @@ OUT = sys.argv[1] if len(sys.argv) > 1 else 'app/src/main/assets/cines.json'
 MIRRORS = ['https://overpass-api.de/api/interpreter',
            'https://overpass.private.coffee/api/interpreter',
            'https://overpass.kumi.systems/api/interpreter']
-QUERY = ('[out:json][timeout:120];area["ISO3166-1"="AR"][admin_level=2]->.ar;'
+QUERY = ('[out:json][timeout:55];area["ISO3166-1"="AR"][admin_level=2]->.ar;'
          '(node["amenity"="cinema"](area.ar);way["amenity"="cinema"](area.ar);relation["amenity"="cinema"](area.ar););'
          'out center tags;')
 UA = 'CriticApp/1.0 (+https://github.com/demarext-vorder/Critic)'
 
 def fetch():
     body = urllib.parse.urlencode({'data': QUERY}).encode()
-    for attempt in range(2):
+    for attempt in range(1):        # una sola vuelta: si fallan, queda la lista del repo
         for url in MIRRORS:
             try:
                 req = urllib.request.Request(url, data=body, headers={'User-Agent': UA, 'Accept': 'application/json'})
-                with urllib.request.urlopen(req, timeout=150) as r:
+                with urllib.request.urlopen(req, timeout=60) as r:
                     data = json.loads(r.read().decode('utf-8'))
                 els = data.get('elements') or []
                 if els:
@@ -28,7 +28,6 @@ def fetch():
                 print(f'{url}: respuesta vacía')
             except Exception as e:
                 print(f'{url}: {type(e).__name__}: {str(e)[:120]}')
-        time.sleep(20)
     return None
 
 def compact(els):

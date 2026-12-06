@@ -63,6 +63,9 @@ jobs:
           fi
 
       - name: Actualizar lista de cines de Argentina (OpenStreetMap)
+        # Si los servidores no responden, se usa la lista guardada en el repo
+        timeout-minutes: 4
+        continue-on-error: true
         run: python3 scripts/update_cinemas.py app/src/main/assets/cines.json
 
       - name: Revisar sintaxis de JavaScript
