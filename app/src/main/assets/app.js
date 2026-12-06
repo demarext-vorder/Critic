@@ -286,6 +286,74 @@ async function extraChannelVideos() {
   return lists.flat().filter(Boolean).filter(v => /tr[aá]iler|teaser|avance/i.test(v.title));
 }
 
+
+/* ---------- Últimos tráilers (canales oficiales de YouTube en Latinoamérica, sin clave) ---------- */
+const TRAILER_CHANNELS = [
+  { name: 'Netflix', id: 'UC5ZiUaIJ2b5dYBYGf5iEUrA' },
+  { name: 'Disney', id: 'UC8huWhDjI8UJK4bqo8BJ9WQ' },
+  { name: 'Prime Video', id: 'UCfbq0Bm-_valiLVi2Im6LJQ' },
+  { name: 'HBO Max', h: '@hbomaxla' },
+  { name: 'Disney+', h: '@disneyplusla' },
+  { name: 'Warner Bros.', h: '@WarnerBrosPicturesLA' },
+  { name: 'Sony Pictures', h: '@SonyPicturesLA' },
+  { name: 'Universal', h: '@UniversalPicturesLA' },
+  { name: 'Paramount', h: '@ParamountPicturesLA' }
+];
+S.ytTr = LS.get('ytTr', []); S.ytTrAt = LS.get('ytTrAt', 0);
+function trailerType(t) {
+  if (/document|docuserie|docu-serie|documentary/i.test(t)) return 'doc';
+  if (/\bserie\b|\bseries\b|temporada|season|miniserie|\bT\d+\b|episodio|limited series/i.test(t)) return 'serie';
+  return 'peli';
+}
+const TT_LABEL = { peli: 'Película', serie: 'Serie', doc: 'Documental' };
+async function loadYtTrailers(force) {
+  if (!force && S.ytTr.length && Date.now() - S.ytTrAt < 30 * 60e3) return;
+  const bad = LS.get('chBad', {});
+  const lists = await pool(TRAILER_CHANNELS, 4, async c => {
+    try {
+      let id = c.id;
+      if (!id) {
+        if (bad[c.h] && Date.now() - bad[c.h] < 864e5) return [];
+        try { id = await resolveChannel(c.h); } catch (e) { bad[c.h] = Date.now(); return []; }
+      }
+      const vids = await ytFeed(id, c.name);
+      return vids.filter(v => v.vid && /tr[aá]iler|teaser|avance/i.test(v.title) && !/#shorts?\b/i.test(v.title))
+        .map(v => ({ vid: v.vid, title: v.title, ch: c.name, date: v.date, type: trailerType(v.title) }));
+    } catch { return []; }
+  });
+  LS.set('chBad', bad);
+  const seen = new Set();
+  const all = lists.flat().filter(v => v && !seen.has(v.vid) && seen.add(v.vid)).sort((a, b) => b.date - a.date).slice(0, 40);
+  if (all.length) { S.ytTr = all; S.ytTrAt = Date.now(); LS.set('ytTr', all); LS.set('ytTrAt', S.ytTrAt); }
+}
+function cleanTrailerTitle(t) {
+  return t.replace(/\s*[|│]\s*(netflix|prime video|disney\+?|hbo max|max)\b.*$/i, '').replace(/\s{2,}/g, ' ').trim();
+}
+function trCard(v) {
+  return `<button class="trc" data-ytr="${esc(v.vid)}">
+    <div class="trc-img"><img loading="lazy" src="https://i.ytimg.com/vi/${esc(v.vid)}/hqdefault.jpg" alt="">
+      <span class="trc-play"><svg viewBox="0 0 24 24"><path d="M7 4.5l13 7.5-13 7.5z"/></svg></span>
+      <span class="trc-type t-${v.type}">${TT_LABEL[v.type]}</span></div>
+    <span class="src">${esc(v.ch)} · ${ago(v.date)}</span><b>${esc(cleanTrailerTitle(v.title))}</b></button>`;
+}
+function paintTrailers() {
+  const box = $('#trBox'); if (!box) return;
+  const f = S.filter.ytr || 'all';
+  const list = S.ytTr.filter(v => f === 'all' || v.type === f).slice(0, 20);
+  if (!S.ytTr.length) { box.innerHTML = `<h2 class="sec">Últimos tráilers</h2><div class="strip">${'<div class="trc"><div class="trc-img sk"></div></div>'.repeat(3)}</div>`; return; }
+  box.innerHTML = `<h2 class="sec">Últimos tráilers</h2>
+    <div class="chips">${[['all', 'Todos'], ['peli', 'Películas'], ['serie', 'Series'], ['doc', 'Documentales']].map(([k, l]) => `<button class="chip ${k === f ? 'on' : ''}" data-ytrf="${k}">${l}</button>`).join('')}</div>
+    <div class="strip">${list.length ? list.map(trCard).join('') : '<div class="cmt-empty">No hay tráilers de este tipo por ahora.</div>'}</div>`;
+}
+function openTrailer(vid) {
+  const v = S.ytTr.find(x => x.vid === vid); if (!v) return;
+  openSheet(`<div class="vid" style="border-radius:0;margin:0"><div class="frame" data-play="${esc(vid)}" data-cc="1"></div></div>
+    <div class="d-pad"><div class="meta" style="margin-top:14px"><span class="src">${esc(v.ch)}</span><span>${ago(v.date)}</span><span class="badge">${TT_LABEL[v.type]}</span></div>
+    <h1 style="font-size:21px;line-height:1.3;margin:10px 0 14px">${esc(cleanTrailerTitle(v.title))}</h1>
+    <a class="read-link" href="https://www.youtube.com/watch?v=${esc(vid)}">Ver en YouTube <svg viewBox="0 0 24 24"><path d="M7 17L17 7M9 7h8v8"/></svg></a></div>`);
+  playIn($('#sheetBody .frame'));
+}
+
 /* ---------- Componentes ---------- */
 function posterCard(m, extra = '') {
   const r = m.vote_average ? `<span class="rate">★ ${m.vote_average.toFixed(1)}</span>` : '';
@@ -440,13 +508,15 @@ const views = {
     const heroIds = new Set(heroNews.map(n => n.id));
     const newsHero = () => heroHTML(heroNews.map(n => ({ img: n.image, kick: n.src, title: showTitle(n), sub: ago(n.date), attr: `data-news="${n.id}" data-nid="${n.id}"` })));
     const list = S.news.filter(n => (f === 'all' || n.src === f) && !heroIds.has(n.id));
-    V.innerHTML = `<div id="heroBox">${hasTmdb() ? '<div class="hero sk"></div>' : newsHero()}</div><div id="forYouBox"></div><div id="stripBox"></div>
+    V.innerHTML = `<div id="heroBox">${hasTmdb() ? '<div class="hero sk"></div>' : newsHero()}</div><div id="trBox"></div><div id="forYouBox"></div><div id="stripBox"></div>
       <h2 class="sec">Últimas noticias <small>${S.news.length} notas</small></h2>
       <div class="chips">${['all', ...srcs].map(s => `<button class="chip ${s === f ? 'on' : ''}" data-fnews="${esc(s)}">${s === 'all' ? 'Todas' : esc(s)}</button>`).join('')}</div>
       <div id="newsBox">${S.news.length ? newsList(list) : skeleton(6)}</div>` + foot();
     // Primero se traducen las destacadas, después la lista
     translateList([...heroNews, ...list.slice(0, 40)]);
     paintForYou();
+    paintTrailers();
+    loadYtTrailers(false).then(() => { if (S.tab === 'noticias') paintTrailers(); });
     if (!hasTmdb()) return startHero();
     const [np, up] = await Promise.all([nowPlaying().catch(() => []), upcoming().catch(() => [])]);
     if (S.tab !== 'noticias' || !$('#heroBox')) return;
@@ -826,6 +896,8 @@ function openSettings() {
 
 /* ---------- Eventos ---------- */
 document.addEventListener('click', e => {
+  const y = e.target.closest('[data-ytr],[data-ytrf]');
+  if (y) { if (y.dataset.ytr) openTrailer(y.dataset.ytr); else { S.filter.ytr = y.dataset.ytrf; paintTrailers(); } return; }
   const a = e.target.closest('[data-like],[data-cmt],[data-share]');
   if (a) {
     e.stopPropagation();
@@ -859,6 +931,7 @@ async function refresh(force) {
     await Promise.all([
       loadNews(force).then(() => { if (['noticias', 'rumores', 'criticas'].includes(S.tab)) render(); }),
       force ? loadCS(true).catch(() => {}) : Promise.resolve(),
+      force ? loadYtTrailers(true).catch(() => {}) : Promise.resolve(),
       force && hasTmdb() ? (S.tmdb = {}, loadTrailers(true).catch(() => {})) : Promise.resolve()
     ]);
     if (force) { await render(); toast('Actualizado'); }

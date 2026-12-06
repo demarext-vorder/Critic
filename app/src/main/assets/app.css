@@ -252,3 +252,16 @@ h2.sec small{font:600 12px Inter;color:var(--dim);letter-spacing:0;margin-left:a
 .composer-f small{color:var(--dim);font-size:11.5px}
 .pub{flex:none;background:var(--gold);color:#16120a;font-weight:800;font-size:13px;padding:7px 16px;border-radius:999px}
 .pub:disabled{opacity:.5}
+
+/* Últimos tráilers */
+.trc{flex:none;width:72vw;max-width:300px;text-align:left;scroll-snap-align:start}
+.trc-img{position:relative;aspect-ratio:16/9;border-radius:12px;overflow:hidden;background:var(--card2);margin-bottom:7px}
+.trc-img img{width:100%;height:100%;object-fit:cover}
+.trc-img::after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,#0000 55%,#000a)}
+.trc-play{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:46px;height:46px;border-radius:50%;background:#000a;border:2px solid var(--gold);display:grid;place-items:center;z-index:1}
+.trc-play svg{width:18px;height:18px;fill:var(--gold);margin-left:3px}
+.trc-type{position:absolute;left:8px;bottom:8px;z-index:1;font:800 9.5px Inter;letter-spacing:.8px;text-transform:uppercase;padding:3px 7px;border-radius:4px;background:var(--gold);color:#16120a}
+.trc-type.t-serie{background:var(--blue);color:#071425}
+.trc-type.t-doc{background:var(--green);color:#06180f}
+.trc b{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-size:14px;line-height:1.3;margin-top:3px}
+#trBox .chips{margin-bottom:10px}
