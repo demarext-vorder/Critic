@@ -424,6 +424,7 @@ function asVideo(v, kind) {
   return { vid: v.vid, title: v.title, desc: v.summary || '', date: v.date, ch: v.src, type: null, kind, label: kind === 'cs' ? 'Video · Crítica' : 'Video · SensaCine' };
 }
 function findVideo(vid) {
+  if (EXTRA_VIDS[vid]) return EXTRA_VIDS[vid];
   const t = S.ytTr.find(x => x.vid === vid); if (t) return asVideo(t, 'tr');
   const c = S.cs.find(x => x.vid === vid); if (c) return asVideo(c, 'cs');
   const s = S.sc.find(x => x.vid === vid); if (s) return asVideo(s, 'sc');
@@ -744,6 +745,55 @@ function playIn(frame) {
   const cc = frame.dataset.cc === '1' ? '&cc_load_policy=1&cc_lang_pref=es-419' : '';
   frame.innerHTML = `<iframe src="https://www.youtube.com/embed/${encodeURIComponent(id)}?autoplay=1&playsinline=1&rel=0&modestbranding=1&hl=es-419${cc}&vq=hd2160" allow="autoplay; encrypted-media; fullscreen; picture-in-picture" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>`;
 }
+/* ---------- Cartelera: películas en cines, tráiler en español latino y dónde ver la función ---------- */
+const CHAINS = [
+  { id: 'cinemark', name: 'Cinemark', note: 'ex Hoyts', url: 'https://www.cinemark.com.ar/' },
+  { id: 'cinepolis', name: 'Cinépolis', url: 'https://www.cinepolis.com.ar/' },
+  { id: 'showcase', name: 'Showcase', url: 'https://www.todoshowcase.com/' },
+  { id: 'imax', name: 'IMAX', note: 'Showcase Norcenter', url: 'https://www.todoshowcase.com/' },
+  { id: 'cinemacenter', name: 'Cinemacenter', url: 'https://ticketbox.com.ar/sucursales/cinemacenter' },
+  { id: 'atlas', name: 'Atlas Cines', url: 'https://www.atlascines.com/' },
+  { id: 'adrogue', name: 'Cinema Adrogué', url: 'https://www.cinemaadrogue.com/' }
+];
+const chainNow = () => CHAINS.find(c => c.id === LS.get('chain', 'cinemark')) || CHAINS[0];
+const EXTRA_VIDS = {};   // videos sueltos (tráileres de la cartelera) para el reproductor
+// Tráiler oficial priorizando español latino (es-MX); si no hay, español de España y por último el original.
+async function latinTrailer(id) {
+  const pick = list => {
+    const yt = (list || []).filter(v => v.site === 'YouTube' && /trailer|teaser/i.test(v.type));
+    return yt.find(v => v.official && v.type === 'Trailer') || yt.find(v => v.type === 'Trailer') || yt[0];
+  };
+  for (const [lang, label] of [['es-MX', 'Español latino'], ['es-ES', 'Español'], ['en-US', 'Idioma original']]) {
+    const r = await tmdb(`/movie/${id}/videos`, { language: lang });
+    const v = pick(r.results);
+    if (v) return { key: v.key, label, name: v.name };
+  }
+  return null;
+}
+function carteleraCard(m) {
+  return `<article class="cart-card">
+    <button class="cart-poster" data-movie="${m.id}">${img(TMDB_IMG(m.poster_path), m.title)}${m.vote_average ? `<span class="rate">★ ${m.vote_average.toFixed(1)}</span>` : ''}</button>
+    <div class="cart-info"><h3>${esc(m.title)}</h3><small>${m.release_date ? 'Estreno ' + fmtDate(m.release_date) : ''}</small>
+      <button class="btn cart-tr" data-ctr="${m.id}" data-title="${esc(m.title)}"><svg viewBox="0 0 24 24"><path d="M7 4.5l13 7.5-13 7.5z"/></svg>Tráiler</button>
+      <a class="btn ghost cart-fn" href="${esc(chainNow().url)}" target="_blank" rel="noopener" data-cfn="${esc(m.title)}">Funciones en ${esc(chainNow().name)}</a></div>
+  </article>`;
+}
+async function playCarteleraTrailer(id, title, btn) {
+  btn.disabled = true; const old = btn.innerHTML; btn.textContent = 'Buscando…';
+  try {
+    const t = await latinTrailer(id);
+    if (!t) return toast('Esta película todavía no tiene tráiler publicado');
+    EXTRA_VIDS[t.key] = { vid: t.key, title: `${title} — ${t.name}`, desc: '', date: Date.now(), ch: 'TMDB', kind: 'tr', label: 'Tráiler · ' + t.label, type: null };
+    if (t.label !== 'Español latino') toast(`No hay tráiler en español latino: se muestra en ${t.label.toLowerCase()}`);
+    openTrailer(t.key);
+  } catch (e) { DIAG.add('tráiler cartelera', e.message); toast('No pude cargar el tráiler'); }
+  finally { btn.disabled = false; btn.innerHTML = old; }
+}
+// El enlace abre el sitio de la cadena en el navegador; acá solo se copia el título para buscarlo allá
+function openShowtimes(title) {
+  try { navigator.clipboard?.writeText(title)?.catch?.(() => {}); } catch {}
+  toast(`Abriendo ${chainNow().name}: buscá «${title}» (título copiado)`);
+}
 function needKey(what) {
   return `<div class="empty"><div class="big">🎬</div><h3>Falta conectar TMDB</h3>
     <p>${esc(what)} sale de la base oficial de TMDB (la misma que usan JustWatch y muchas apps). La clave es gratis.</p>
@@ -790,6 +840,20 @@ const views = {
     }
     if (up.length) $('#stripBox').innerHTML = `<h2 class="sec">Próximos estrenos <small>${esc(CFG.region)}</small></h2><div class="strip">${up.slice(0, 15).map(m => posterCard(m)).join('')}</div>`;
     startHero();
+  },
+  async cartelera(rid) {
+    const cur = chainNow();
+    V.innerHTML = `<h2 class="sec">Cartelera <small>Argentina</small></h2>
+      <p class="note">Elegí tu cadena de cines: el botón de cada película te lleva a sus funciones.</p>
+      <div class="chips">${CHAINS.map(c => `<button class="chip ${c.id === cur.id ? 'on' : ''}" data-chain="${c.id}">${esc(c.name)}${c.note ? ` <small>· ${esc(c.note)}</small>` : ''}</button>`).join('')}</div>
+      <div class="cart-list" id="cartBox">${hasTmdb() ? '<div class="cart-card"><div class="cart-poster sk"></div><div class="cart-info"><div class="sk" style="height:60px"></div></div></div>'.repeat(4) : ''}</div>
+      <div class="foot">Películas y tráileres: TMDB. Horarios y entradas en el sitio de cada cadena.</div>`;
+    if (!hasTmdb()) { $('#cartBox').innerHTML = `<div class="empty"><div class="big">🎬</div><h3>Cartelera no disponible</h3>Falta configurar la clave de TMDB en la compilación de la app.</div>`; return; }
+    try {
+      const list = await nowPlaying();
+      if (rid !== S.rid) return;
+      $('#cartBox').innerHTML = list.length ? list.map(carteleraCard).join('') : '<div class="empty">No hay películas en cartelera por ahora.</div>';
+    } catch (e) { if (rid === S.rid) $('#cartBox').innerHTML = errBox('No pude cargar la cartelera', e); }
   },
   async cines(rid) {
     if (!hasTmdb()) { V.innerHTML = needKey('La cartelera y los próximos estrenos'); return; }
@@ -1217,10 +1281,6 @@ function openSettings(replay = false) {
   const st = S.feedStatus;
   sheetScreen(() => openSettings(true), replay);
   drawSheet(`<div class="d-pad" style="padding-top:calc(70px + var(--safe-top))"><h2 class="sec">Ajustes</h2>
-    <div class="field"><label>Clave de TMDB</label><div class="key-in"><input type="password" id="kT" value="${esc(Secrets.tmdb)}" placeholder="${BUILD.tmdbKey && !Secrets.tmdb ? 'Usando la clave incluida en la app' : 'API Key (v3) o token de lectura'}" autocomplete="off" autocapitalize="off" spellcheck="false"><button type="button" class="key-eye" data-eye="kT">Mostrar</button></div>
-      <small>Necesaria para cartelera, plataformas, tráilers y fichas. Gratis en <a href="https://www.themoviedb.org/settings/api">themoviedb.org › Ajustes › API</a>.</small></div>
-    <div class="field"><label>Clave de OMDb (opcional)</label><div class="key-in"><input type="password" id="kO" value="${esc(Secrets.omdb)}" placeholder="${BUILD.omdbKey && !Secrets.omdb ? 'Usando la clave incluida en la app' : 'Para mostrar el puntaje de IMDb'}" autocomplete="off" autocapitalize="off" spellcheck="false"><button type="button" class="key-eye" data-eye="kO">Mostrar</button></div>
-      <small>Gratis en <a href="https://www.omdbapi.com/apikey.aspx">omdbapi.com</a>. Sin ella, la ficha igual enlaza a IMDb.${Secrets.native ? ' Las claves se guardan cifradas en el teléfono.' : ''}</small></div>
     <div class="field"><label>País</label><select id="kR">${[['AR', 'Argentina'], ['MX', 'México'], ['CL', 'Chile'], ['CO', 'Colombia'], ['PE', 'Perú'], ['UY', 'Uruguay'], ['US', 'Estados Unidos'], ['ES', 'España']].map(([c, n]) => `<option value="${c}" ${CFG.region === c ? 'selected' : ''}>${n}</option>`).join('')}</select>
       <small>Define cartelera, fechas de estreno y plataformas disponibles.</small></div>
     <label class="sw"><span><b>Traducir al español</b><br><small style="color:var(--dim)">Notas de medios en inglés</small></span><input type="checkbox" id="kTr" ${CFG.translate ? 'checked' : ''}></label>
@@ -1235,10 +1295,7 @@ function openSettings(replay = false) {
   document.querySelectorAll('[data-eye]').forEach(b => b.onclick = () => { const i = $('#' + b.dataset.eye); const show = i.type === 'password'; i.type = show ? 'text' : 'password'; b.textContent = show ? 'Ocultar' : 'Mostrar'; });
   Native.info.then(i => { const l = $('#verLbl'); if (l && i) l.textContent = '· v' + (i.versionName || '1.0.' + i.versionCode); });
   $('#saveCfg').onclick = async () => {
-    const kT = $('#kT').value.trim(), kO = $('#kO').value.trim();
-    try { await Secrets.set('tmdb', kT); await Secrets.set('omdb', kO); }
-    catch (e) { toast('No se pudieron guardar las claves: ' + e.message); return; }
-    CFG.tmdbKey = kT || BUILD.tmdbKey || ''; CFG.omdbKey = kO || BUILD.omdbKey || ''; CFG.region = $('#kR').value;
+    CFG.region = $('#kR').value;
     CFG.translate = $('#kTr').checked;
     CFG.channels = $('#kC').value.split(/\n+/).map(s => s.trim()).filter(Boolean);
     CFG.off = [...document.querySelectorAll('[data-feed]')].filter(c => !c.checked).map(c => c.dataset.feed);
@@ -1252,6 +1309,13 @@ function openSettings(replay = false) {
 
 /* ---------- Eventos ---------- */
 document.addEventListener('click', e => {
+  const ch = e.target.closest('[data-chain],[data-ctr],[data-cfn]');
+  if (ch) {
+    if (ch.dataset.chain) { LS.set('chain', ch.dataset.chain); render(); }
+    else if (ch.dataset.ctr) playCarteleraTrailer(ch.dataset.ctr, ch.dataset.title, ch);
+    else openShowtimes(ch.dataset.cfn);
+    return;
+  }
   const y = e.target.closest('[data-ytr]');
   if (y) { openTrailer(y.dataset.ytr); return; }
   const a = e.target.closest('[data-like],[data-cmt],[data-share]');

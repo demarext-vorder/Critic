@@ -50,9 +50,8 @@ async def run(native):
         await pg.evaluate("() => { if (sheet.classList.contains('open')) history.back(); }"); await pg.wait_for_timeout(500)
         # ajustes: campos ocultos y guardado
         await pg.evaluate("() => openSettings()"); await pg.wait_for_timeout(500)
-        out['keyType'] = await pg.evaluate("() => [$('#kT').type, $('#kO').type, $('#kT').value]")
-        await pg.click('[data-eye=kT]'); out['eye'] = await pg.evaluate("() => $('#kT').type")
-        await pg.fill('#kT', 'NUEVA_TMDB'); await pg.click('#saveCfg'); await pg.wait_for_timeout(800)
+        out['sinCamposDeClave'] = await pg.evaluate("() => !$('#kT') && !$('#kO')")
+        await pg.click('#saveCfg'); await pg.wait_for_timeout(800)
         out['afterSave'] = await pg.evaluate("() => ({cfg: JSON.parse(localStorage.getItem('critic.cfg')), mem: CFG.tmdbKey})")
         if native: out['store2'] = await pg.evaluate("() => window.__store")
         # tabs

@@ -2,6 +2,10 @@
 
 ## [Sin publicar] — Critic 2.0 (rama `develop/critic-2.0`)
 
+### Cartelera
+- Nueva sección Cartelera (en el menú): películas en cines de Argentina, tráiler priorizando español latino y botón "Funciones en …" según la cadena elegida (Cinemark, Cinépolis, Showcase, IMAX, Cinemacenter, Atlas, Cinema Adrogué).
+- Ajustes ya no pide claves de TMDB ni OMDb: van incluidas en la compilación (secretos TMDB_KEY / OMDB_KEY).
+
 ### Diseño
 - Feed con videos: después de cada nota va un video, rotando tráiler → CriticSight → SensaCine (cada tipo aparece cada 3 notas).
 - Feed más limpio: sin "Para vos", sin el título "Últimas noticias" y sin filtros por medio; el menú queda con Noticias y CriticSight.
