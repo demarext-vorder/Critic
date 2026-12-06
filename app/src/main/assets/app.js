@@ -566,39 +566,127 @@ function closeSheet() { sheet.classList.remove('open'); sheet.setAttribute('aria
 window.addEventListener('popstate', () => { if (sheet.classList.contains('open')) closeSheet(); });
 const back = () => history.back();
 
-/* ---------- Comentarios: utterances (se guardan como issues del repo en GitHub, sin servidor propio) ---------- */
-function mountComments(n) {
+/* ---------- Comentarios propios ----------
+   Se guardan como issues del repo Critic en GitHub. El inicio de sesión usa el servicio
+   gratuito de utterances (no hay servidor ni base de datos propios). */
+const GH_REPO = 'demarext-vorder/Critic', GH_API = 'https://api.github.com', UT_API = 'https://api.utteranc.es';
+const APP_URL = 'https://appassets.androidplatform.net/assets/index.html';
+const NET = { n: 0, cbs: {} };
+window.CriticNet = { cb(id, status, text) { const f = NET.cbs[id]; delete NET.cbs[id]; if (f) f({ status, text }); } };
+// Pedido HTTP nativo (sin restricciones CORS); en el navegador usa fetch común.
+function nreq(method, url, headers = {}, body = null) {
+  if (!window.CriticNative?.req) return fetch(url, { method, headers, body }).then(async r => ({ status: r.status, text: await r.text() })).catch(e => ({ status: 0, text: String(e) }));
+  return new Promise(res => { const id = ++NET.n; NET.cbs[id] = res; window.CriticNative.req(id, method, url, JSON.stringify(headers), body); });
+}
+const GH = {
+  get token() { return LS.get('ghToken', null); },
+  get user() { return LS.get('ghUser', null); },
+  async api(path, method = 'GET', body = null) {
+    const h = { Accept: 'application/vnd.github+json' };
+    if (this.token) h.Authorization = 'token ' + this.token;
+    if (body) h['Content-Type'] = 'application/json';
+    let r = await nreq(method, GH_API + path, h, body ? JSON.stringify(body) : null);
+    if (r.status === 401 && this.token) { this.logout(false); if (method === 'GET') return this.api(path, method, body); }
+    let data = null; try { data = JSON.parse(r.text); } catch {}
+    return { status: r.status, data };
+  },
+  login() { location.href = UT_API + '/authorize?' + new URLSearchParams({ redirect_uri: APP_URL }); },
+  async finishLogin(session) {
+    const r = await nreq('POST', UT_API + '/token', { 'Content-Type': 'application/json' }, JSON.stringify(session));
+    if (r.status !== 200) throw new Error('No se pudo validar la sesión');
+    LS.set('ghToken', JSON.parse(r.text));
+    const u = await this.api('/user');
+    if (u.status !== 200) throw new Error('No se pudo leer tu usuario');
+    LS.set('ghUser', { login: u.data.login, avatar: u.data.avatar_url });
+  },
+  logout(msg = true) { LS.del('ghToken'); LS.del('ghUser'); if (msg) toast('Sesión cerrada'); }
+};
+const issueTerm = n => 'Critic · ' + n.id;
+async function findIssue(n) {
+  const map = LS.get('issues', {});
+  if (map[n.id]) return map[n.id];
+  const q = `"${issueTerm(n)}" type:issue in:title repo:${GH_REPO}`;
+  const r = await GH.api('/search/issues?q=' + encodeURIComponent(q));
+  if (r.status !== 200) throw new Error('GitHub no respondió (' + r.status + ')');
+  const it = (r.data.items || []).find(i => i.title.toLowerCase().includes(issueTerm(n).toLowerCase()));
+  if (it) { map[n.id] = it.number; LS.set('issues', map); }
+  return it ? it.number : null;
+}
+function commentHTML(c) {
+  return `<div class="cmt"><img class="cmt-av" src="${esc(c.user.avatar_url)}&s=80" alt=""><div class="cmt-b"><div class="cmt-h"><b>${esc(c.user.login)}</b><span>${ago(new Date(c.created_at).getTime())}</span></div><div class="cmt-t">${esc(c.body)}</div></div></div>`;
+}
+function composerHTML() {
+  const u = GH.user;
+  return `<div class="composer">
+    ${u ? `<img class="cmt-av" src="${esc(u.avatar)}&s=80" alt="">` : `<span class="cmt-av blank">${ICO.cmt}</span>`}
+    <div class="composer-b"><textarea id="cmtTxt" rows="1" placeholder="Escribí un comentario…" enterkeyhint="send"></textarea>
+    <div class="composer-f"><small>${u ? `Comentás como <b>${esc(u.login)}</b> · <a href="#" id="ghOut">Salir</a>` : 'Al publicar te pedimos entrar con GitHub (una sola vez)'}</small>
+    <button class="pub" id="cmtPub">Publicar</button></div></div></div>`;
+}
+async function mountComments(n) {
   const box = $('#cmts'); if (!box) return;
-  const sc = document.createElement('script');
-  sc.src = 'https://utteranc.es/client.js';
-  sc.async = true;
-  sc.crossOrigin = 'anonymous';
-  sc.setAttribute('repo', 'demarext-vorder/Critic');
-  sc.setAttribute('issue-term', 'Critic · ' + n.id);
-  sc.setAttribute('label', 'comentarios');
-  sc.setAttribute('theme', 'github-dark');
-  box.appendChild(sc);
+  box.innerHTML = `<div id="cmtList" class="cmt-list"><div class="cmt-empty">Cargando comentarios…</div></div>${composerHTML()}`;
+  const ta = $('#cmtTxt');
+  const draft = LS.get('draft');
+  if (draft && draft.id === n.id) ta.value = draft.text;
+  ta.addEventListener('input', () => { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 180) + 'px'; });
+  $('#cmtPub').onclick = () => publishComment(n);
+  if ($('#ghOut')) $('#ghOut').onclick = e => { e.preventDefault(); GH.logout(); mountComments(n); };
+  loadComments(n);
+  if (draft && draft.id === n.id && draft.auto && GH.token) { LS.set('draft', { ...draft, auto: false }); publishComment(n); }
+}
+async function loadComments(n) {
+  const list = $('#cmtList'); if (!list) return;
+  try {
+    const num = await findIssue(n);
+    if (!num) { list.innerHTML = '<div class="cmt-empty">Todavía no hay comentarios. ¡Sé el primero!</div>'; return; }
+    const r = await GH.api(`/repos/${GH_REPO}/issues/${num}/comments?per_page=100`);
+    if (r.status !== 200) throw new Error('GitHub no respondió (' + r.status + ')');
+    if ($('#cmtList') !== list) return;
+    list.innerHTML = r.data.length ? r.data.map(commentHTML).join('') : '<div class="cmt-empty">Todavía no hay comentarios. ¡Sé el primero!</div>';
+  } catch (e) { list.innerHTML = `<div class="cmt-empty">No pude cargar los comentarios. ${esc(e.message)}</div>`; }
+}
+async function publishComment(n) {
+  const ta = $('#cmtTxt'), btn = $('#cmtPub'); if (!ta) return;
+  const text = ta.value.trim();
+  if (!text) { ta.focus(); return; }
+  if (!GH.token) { LS.set('draft', { id: n.id, text, auto: true }); LS.set('lastNews', n.id); toast('Entrá con tu cuenta de GitHub para publicar'); return setTimeout(() => GH.login(), 600); }
+  btn.disabled = true; btn.textContent = 'Publicando…';
+  try {
+    let num = await findIssue(n);
+    if (!num) {
+      const body = JSON.stringify({ title: issueTerm(n), body: `# ${n.tTitle || n.title}\n\n${n.src} · ${n.link}` });
+      const r = await nreq('POST', `${UT_API}/repos/${GH_REPO}/issues?label=comentarios`, { 'Content-Type': 'application/json', Accept: 'application/vnd.github+json', Authorization: 'token ' + GH.token }, body);
+      if (r.status === 401) { GH.logout(false); throw new Error('La sesión venció, volvé a publicar'); }
+      if (r.status !== 201) throw new Error('No se pudo crear el hilo (' + r.status + ')');
+      num = JSON.parse(r.text).number;
+      const map = LS.get('issues', {}); map[n.id] = num; LS.set('issues', map);
+    }
+    const c = await GH.api(`/repos/${GH_REPO}/issues/${num}/comments`, 'POST', { body: text });
+    if (c.status === 403) throw new Error('Falta instalar utterances en el repo Critic');
+    if (c.status !== 201) throw new Error('GitHub respondió ' + c.status);
+    LS.del('draft'); ta.value = ''; ta.style.height = '';
+    const list = $('#cmtList');
+    if (list) { if (list.querySelector('.cmt-empty')) list.innerHTML = ''; list.insertAdjacentHTML('beforeend', commentHTML(c.data)); }
+    toast('Comentario publicado');
+  } catch (e) { toast(e.message); }
+  finally { btn.disabled = false; btn.textContent = 'Publicar'; }
 }
 
 async function openNews(id, toComments = false) {
   const n = S.news.find(x => x.id === id); if (!n) return;
   LS.set('lastNews', id);
-  const rel = related(n);
   openSheet(`<div class="article"><div class="article-img">${img(n.image, n.title)}</div><div class="d-pad">
     <div class="meta" style="margin-top:14px"><span class="src">${esc(n.src)}</span><span>${n.date ? new Date(n.date).toLocaleString('es-AR', { dateStyle: 'medium', timeStyle: 'short' }) : ''}</span>${newsBadges(n)}</div>
     <h1 class="nt">${esc(showTitle(n))}</h1><div class="sum ns">${esc(showSum(n))}</div>
-    <div class="btns">${n.lang === 'en' ? `<a class="btn" href="${esc(trUrl(n.link))}">Leer nota traducida</a>` : `<a class="btn" href="${esc(n.link)}">Leer nota completa</a>`}
-    <a class="btn ghost" href="${esc(n.link)}">${n.lang === 'en' ? 'Original en inglés' : 'Abrir en ' + esc(n.src)}</a></div>
+    <a class="read-link" href="${esc(n.lang === 'en' ? trUrl(n.link) : n.link)}">Nota completa <svg viewBox="0 0 24 24"><path d="M7 17L17 7M9 7h8v8"/></svg></a>
     ${actionBar(n)}
     <div id="relMovie"></div>
-    ${rel.length ? `<h2 class="sec">Relacionadas</h2><div class="strip">${rel.map(miniCard).join('')}</div>` : ''}
     <h2 class="sec" id="cmtTitle">Comentarios</h2>
-    <p class="cmt-help">Para comentar iniciá sesión con tu cuenta de GitHub (es gratis). Los comentarios los ven todos los que usan Critic.</p>
     <div id="cmts" class="cmts"></div></div></div>`);
   sb.querySelector('.article').dataset.nid = n.id;
   mountComments(n);
-  translateList(rel);
-  if (toComments) setTimeout(() => $('#cmtTitle')?.scrollIntoView({ behavior: 'smooth' }), 350);
+  if (toComments) setTimeout(() => { $('#cmtTitle')?.scrollIntoView({ behavior: 'smooth' }); $('#cmtTxt')?.focus(); }, 350);
   if (n.lang === 'en' && !n.tTitle && CFG.translate) {
     try { n.tTitle = await translate(n.title); n.tSummary = await translate(n.summary); sb.querySelector('.nt').textContent = n.tTitle; sb.querySelector('.ns').textContent = n.tSummary; } catch {}
   }
@@ -742,7 +830,7 @@ document.addEventListener('click', e => {
   if (a) {
     e.stopPropagation();
     if (a.dataset.like) toggleLike(a.dataset.like, a);
-    else if (a.dataset.cmt) { if (sheet.classList.contains('open') && $('#cmts')) $('#cmtTitle').scrollIntoView({ behavior: 'smooth' }); else openNews(a.dataset.cmt, true); }
+    else if (a.dataset.cmt) { if (sheet.classList.contains('open') && $('#cmtTxt')) { $('#cmtTxt').scrollIntoView({ behavior: 'smooth', block: 'center' }); $('#cmtTxt').focus(); } else openNews(a.dataset.cmt, true); }
     else shareNews(a.dataset.share);
     return;
   }
@@ -780,11 +868,17 @@ async function refresh(force) {
 
 render();
 refresh(false);
-if (new URLSearchParams(location.search).has('utterances')) {
+// Vuelta del inicio de sesión con GitHub
+(async () => {
+  const session = new URLSearchParams(location.search).get('utterances');
+  if (!session) return;
+  history.replaceState(null, '', location.pathname);
   window.CriticNative?.clearHistory?.();
+  try { await GH.finishLogin(session); toast('Sesión iniciada como ' + GH.user.login); }
+  catch (e) { toast(e.message); }
   const last = LS.get('lastNews');
-  if (last) setTimeout(() => { openNews(last, true); toast('Sesión iniciada. Ya podés comentar'); }, 400);
-}
+  if (last) setTimeout(() => openNews(last, true), 300);
+})();
 document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - S.newsAt > 15 * 60e3) refresh(false); });
 
 /* ---------- Actualización automática desde GitHub Releases ---------- */

@@ -148,6 +148,44 @@ public class MainActivity extends Activity {
             });
         }
 
+        /** Pedido HTTP para los comentarios (GitHub y utterances), sin las limitaciones CORS del navegador. */
+        @JavascriptInterface
+        public void req(final int id, final String method, final String url, final String headersJson, final String body) {
+            new Thread(() -> {
+                int status = 0; String text;
+                HttpURLConnection c = null;
+                try {
+                    String host = Uri.parse(url).getHost();
+                    if (!"https".equals(Uri.parse(url).getScheme()) || !("api.github.com".equals(host) || "api.utteranc.es".equals(host)))
+                        throw new Exception("Destino no permitido");
+                    c = (HttpURLConnection) new URL(url).openConnection();
+                    c.setRequestMethod(method);
+                    c.setConnectTimeout(15000);
+                    c.setReadTimeout(20000);
+                    c.setRequestProperty("User-Agent", "Critic-Android");
+                    if (headersJson != null) {
+                        org.json.JSONObject h = new org.json.JSONObject(headersJson);
+                        java.util.Iterator<String> it = h.keys();
+                        while (it.hasNext()) { String k = it.next(); c.setRequestProperty(k, h.getString(k)); }
+                    }
+                    if (body != null) {
+                        c.setDoOutput(true);
+                        byte[] b = body.getBytes(StandardCharsets.UTF_8);
+                        c.getOutputStream().write(b);
+                        c.getOutputStream().close();
+                    }
+                    status = c.getResponseCode();
+                    InputStream in = status >= 400 ? c.getErrorStream() : c.getInputStream();
+                    text = in == null ? "" : new String(readAll(in), StandardCharsets.UTF_8);
+                } catch (Exception e) {
+                    text = String.valueOf(e.getMessage());
+                } finally {
+                    if (c != null) c.disconnect();
+                }
+                js("window.CriticNet&&CriticNet.cb(" + id + "," + status + "," + org.json.JSONObject.quote(text) + ")");
+            }).start();
+        }
+
         @JavascriptInterface
         public void clearHistory() {
             runOnUiThread(() -> { if (web != null) web.clearHistory(); });
