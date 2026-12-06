@@ -15,11 +15,19 @@ const DEF = { tmdbKey: '', omdbKey: '', region: 'AR', translate: true, channels:
 function loadCfg() {
   const saved = LS.get('cfg', {});
   const c = Object.assign({}, DEF, saved);
-  if (!c.tmdbKey && BUILD.tmdbKey) c.tmdbKey = BUILD.tmdbKey;
-  if (!c.omdbKey && BUILD.omdbKey) c.omdbKey = BUILD.omdbKey;
+  // Las claves salen del almacén cifrado (Secrets); las de la compilación quedan como respaldo.
+  c.tmdbKey = Secrets.tmdb || BUILD.tmdbKey || '';
+  c.omdbKey = Secrets.omdb || BUILD.omdbKey || '';
   return c;
 }
 let CFG = loadCfg();
+// Guarda los ajustes sin credenciales (esas van cifradas en Android).
+function saveCfg() {
+  const c = Object.assign({}, CFG);
+  delete c.tmdbKey; delete c.omdbKey;
+  if (!Secrets.native) { c.tmdbKey = Secrets.tmdb; c.omdbKey = Secrets.omdb; }
+  LS.set('cfg', c);
+}
 const LANG = 'es-MX';
 
 const FEEDS = [
@@ -65,7 +73,15 @@ async function pool(items, n, fn) {
 /* ---------- Utilidades ---------- */
 const $ = (s, r = document) => r.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const strip = h => { if (!h) return ''; const d = new DOMParser().parseFromString(h, 'text/html'); d.querySelectorAll('script,style').forEach(n => n.remove()); return (d.body.textContent || '').replace(/\s+/g, ' ').trim(); };
+// HTML externo → texto plano sin crear elementos (nada se carga ni se ejecuta).
+// Se quitan etiquetas con una expresión regular y las entidades se decodifican en un <textarea> (contenido RCDATA).
+const DEC = document.createElement('textarea');
+const strip = h => {
+  if (!h) return '';
+  const noTags = String(h).replace(/<(script|style)[\s\S]*?<\/\1>/gi, ' ').replace(/<!--[\s\S]*?-->/g, ' ').replace(/<[^>]*>/g, ' ');
+  DEC.innerHTML = noTags.replace(/</g, '&lt;');
+  return DEC.value.replace(/\s+/g, ' ').trim();
+};
 const clip = (s, n) => s.length > n ? s.slice(0, n).replace(/\s+\S*$/, '') + '…' : s;
 function hash(s) { let h = 5381; for (let i = 0; i < s.length; i++) h = (h * 33) ^ s.charCodeAt(i); return (h >>> 0).toString(36); }
 function ago(d) {
@@ -79,8 +95,14 @@ function ago(d) {
 function fmtDate(d) { if (!d) return ''; const x = d instanceof Date ? d : new Date(d + (String(d).length === 10 ? 'T12:00:00' : '')); return isNaN(x) ? '' : x.toLocaleDateString('es-AR', { day: 'numeric', month: 'short', year: 'numeric' }); }
 function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('on'), 2600); }
 const FALLBACK = '<div class="fallback"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M4 5h16v14H4zM4 9h16M8 5v4M12 5v4M16 5v4M10 12.5v4l3.5-2z"/></svg></div>';
-function img(src, alt = '') { return src ? `<img loading="lazy" src="${esc(src)}" alt="${esc(alt)}" onerror="this.outerHTML=FALLBACK_HTML">` : FALLBACK; }
-window.FALLBACK_HTML = FALLBACK;
+function img(src, alt = '') { return src ? `<img loading="lazy" src="${esc(src)}" alt="${esc(alt)}" data-fb>` : FALLBACK; }
+// Imagen rota: se reemplaza por el ícono (un solo listener, sin JavaScript inline)
+document.addEventListener('error', e => { const t = e.target; if (t && t.tagName === 'IMG' && t.hasAttribute('data-fb')) t.outerHTML = FALLBACK; }, true);
+// Solo enlaces http(s): bloquea javascript:, data:, intent: y similares que vengan de fuentes externas
+function safeUrl(u, base) {
+  const raw = String(u || '').trim(); if (!raw) return '';
+  try { const x = new URL(raw, base); return x.protocol === 'https:' || x.protocol === 'http:' ? x.href : ''; } catch { return ''; }
+}
 const TMDB_IMG = (p, s = 'w342') => p ? `https://image.tmdb.org/t/p/${s}${p}` : '';
 
 /* ---------- Traducción (Google Translate) ---------- */
@@ -129,8 +151,9 @@ function parseFeed(xml, src) {
     if (!image) { const mt = it.getElementsByTagNameNS('*', 'thumbnail')[0]; if (mt) image = mt.getAttribute('url'); }
     if (!image) { const m = html.match(/<img[^>]+src=["']([^"']+)["']/i); if (m) image = m[1]; }
     if (image && image.startsWith('//')) image = 'https:' + image;
-    const vid = first(it, 'yt:videoId')?.textContent || '';
-    return { id: hash(link || title), title, link, date, summary: clip(strip(html), 420), image, src: src.name, srcId: src.id, lang: src.lang, reviewFeed: !!src.reviews, vid };
+    link = safeUrl(link, src.url); image = safeUrl(image, src.url).replace(/^http:/, 'https:');
+    const vid = (first(it, 'yt:videoId')?.textContent || '').replace(/[^\w-]/g, '').slice(0, 11);
+    return { id: hash(link || title), title, link, date: isNaN(date) ? 0 : date, summary: clip(strip(html), 420), image, src: src.name, srcId: src.id, lang: src.lang, reviewFeed: !!src.reviews, vid };
   }).filter(x => x.title && x.link);
 }
 
@@ -380,7 +403,7 @@ function openTrailer(vid) {
   MP.vid = vid; PLAYER.cc = cc; PLAYER.playing = true;
   setKeepOn(true); mpPlayIcon();
   const f = $('#trFrame');
-  f.addEventListener('load', () => { f.contentWindow.postMessage(JSON.stringify({ event: 'listening', id: 'trFrame', channel: 'widget' }), '*'); });
+  f.addEventListener('load', () => { f.contentWindow.postMessage(JSON.stringify({ event: 'listening', id: 'trFrame', channel: 'widget' }), YT_ORIGIN); });
   $('#ccBtn').onclick = toggleCC;
   $('#mpPlay').onclick = e => { e.stopPropagation(); mpToggle(); };
   $('#mpClose').onclick = e => { e.stopPropagation(); mpClose(); };
@@ -422,7 +445,8 @@ function mpClose() {
   setTimeout(() => { if (!MP.state) m.innerHTML = ''; }, 300);
   if (wasFull) history.back();
 }
-function ytCmd(func) { const f = $('#trFrame'); if (f) f.contentWindow.postMessage(JSON.stringify({ event: 'command', func, args: [] }), '*'); }
+const YT_ORIGIN = 'https://www.youtube.com';
+function ytCmd(func) { const f = $('#trFrame'); if (f && f.contentWindow) f.contentWindow.postMessage(JSON.stringify({ event: 'command', func, args: [] }), YT_ORIGIN); }
 function trFeedback(icon) {
   const fb = $('#trFb'); if (!fb) return;
   fb.innerHTML = icon; fb.classList.remove('on'); void fb.offsetWidth; fb.classList.add('on');
@@ -463,18 +487,18 @@ function mpGestures() {
   info.addEventListener('touchend', end); info.addEventListener('touchcancel', end);
 }
 const PLAYER = { cc: false, playing: false };
-function setKeepOn(on) { try { window.CriticNative?.keepScreenOn?.(!!on); } catch {} }
+function setKeepOn(on) { if (Native.available) Native.call('keepScreenOn', { on: !!on }).catch(() => {}); }
 function toggleCC() {
   PLAYER.cc = !PLAYER.cc;
   const f = $('#trFrame'); if (!f) return;
-  const send = (func, args) => f.contentWindow.postMessage(JSON.stringify({ event: 'command', func, args }), '*');
+  const send = (func, args) => f.contentWindow.postMessage(JSON.stringify({ event: 'command', func, args }), YT_ORIGIN);
   if (PLAYER.cc) { send('loadModule', ['captions']); send('setOption', ['captions', 'track', { languageCode: 'es-419' }]); send('setOption', ['captions', 'track', { languageCode: 'es' }]); }
   else { send('unloadModule', ['captions']); send('unloadModule', ['cc']); }
   const b = $('#ccBtn'); b.classList.toggle('on', PLAYER.cc); b.querySelector('span').textContent = PLAYER.cc ? 'Subtítulos sí' : 'Subtítulos no';
 }
 // Estado del reproductor: la pantalla queda encendida solo mientras el video se reproduce
 window.addEventListener('message', e => {
-  if (!/youtube(-nocookie)?\.com$/.test(new URL(e.origin).hostname)) return;
+  if (e.origin !== YT_ORIGIN && e.origin !== 'https://www.youtube-nocookie.com') return;
   let d; try { d = typeof e.data === 'string' ? JSON.parse(e.data) : e.data; } catch { return; }
   let st = null;
   if (d.event === 'onStateChange') st = d.info;
@@ -598,7 +622,7 @@ function paintForYou() {
 function shareNews(id) {
   const n = S.news.find(x => x.id === id); if (!n) return;
   const text = `${showTitle(n)}\n${n.link}`;
-  if (window.CriticNative?.share) window.CriticNative.share(text);
+  if (Native.available) Native.call('share', { text }).catch(() => {});
   else if (navigator.share) navigator.share({ title: showTitle(n), url: n.link }).catch(() => {});
 }
 
@@ -776,35 +800,44 @@ const back = () => history.back();
    gratuito de utterances (no hay servidor ni base de datos propios). */
 const GH_REPO = 'demarext-vorder/Critic', GH_API = 'https://api.github.com', UT_API = 'https://api.utteranc.es';
 const APP_URL = 'https://appassets.androidplatform.net/assets/index.html';
-const NET = { n: 0, cbs: {} };
-window.CriticNet = { cb(id, status, text) { const f = NET.cbs[id]; delete NET.cbs[id]; if (f) f({ status, text }); } };
-// Pedido HTTP nativo (sin restricciones CORS); en el navegador usa fetch común.
-function nreq(method, url, headers = {}, body = null) {
-  if (!window.CriticNative?.req) return fetch(url, { method, headers, body }).then(async r => ({ status: r.status, text: await r.text() })).catch(e => ({ status: 0, text: String(e) }));
-  return new Promise(res => { const id = ++NET.n; NET.cbs[id] = res; window.CriticNative.req(id, method, url, JSON.stringify(headers), body); });
+// Pedido HTTP para comentarios. En la app lo hace Android (agrega el token guardado cifrado si auth=true);
+// en el navegador de desarrollo usa fetch común.
+function nreq(method, url, headers = {}, body = null, auth = false) {
+  if (Secrets.native) return Native.call('req', { method, url, headers, body, auth }, 35000).catch(e => ({ status: 0, text: e.message }));
+  if (auth && LS.get('ghToken', null)) headers = Object.assign({}, headers, { Authorization: 'token ' + LS.get('ghToken', null) });
+  return fetch(url, { method, headers, body }).then(async r => ({ status: r.status, text: await r.text() })).catch(e => ({ status: 0, text: String(e) }));
 }
 const GH = {
-  get token() { return LS.get('ghToken', null); },
+  get token() { return Secrets.gh; },   // solo indica si hay sesión; el token real no está en la página
   get user() { return LS.get('ghUser', null); },
   async api(path, method = 'GET', body = null) {
     const h = { Accept: 'application/vnd.github+json' };
-    if (this.token) h.Authorization = 'token ' + this.token;
     if (body) h['Content-Type'] = 'application/json';
-    let r = await nreq(method, GH_API + path, h, body ? JSON.stringify(body) : null);
-    if (r.status === 401 && this.token) { this.logout(false); if (method === 'GET') return this.api(path, method, body); }
+    const r = await nreq(method, GH_API + path, h, body ? JSON.stringify(body) : null, this.token);
+    if (r.status === 401 && this.token) { await this.logout(false); if (method === 'GET') return this.api(path, method, body); }
     let data = null; try { data = JSON.parse(r.text); } catch {}
     return { status: r.status, data };
   },
   login() { location.href = UT_API + '/authorize?' + new URLSearchParams({ redirect_uri: APP_URL }); },
   async finishLogin(session) {
-    const r = await nreq('POST', UT_API + '/token', { 'Content-Type': 'application/json' }, JSON.stringify(session));
-    if (r.status !== 200) throw new Error('No se pudo validar la sesión');
-    LS.set('ghToken', JSON.parse(r.text));
+    if (Secrets.native) {
+      await Native.call('gh.login', { session }, 30000);
+      Secrets.gh = true;
+    } else {
+      const r = await nreq('POST', UT_API + '/token', { 'Content-Type': 'application/json' }, JSON.stringify(session));
+      if (r.status !== 200) throw new Error('No se pudo validar la sesión');
+      LS.set('ghToken', JSON.parse(r.text)); Secrets.gh = true;
+    }
     const u = await this.api('/user');
     if (u.status !== 200) throw new Error('No se pudo leer tu usuario');
     LS.set('ghUser', { login: u.data.login, avatar: u.data.avatar_url });
   },
-  logout(msg = true) { LS.del('ghToken'); LS.del('ghUser'); if (msg) toast('Sesión cerrada'); }
+  async logout(msg = true) {
+    LS.del('ghToken'); LS.del('ghUser');
+    try { await Secrets.set('gh', null); } catch {}
+    Secrets.gh = false;
+    if (msg) toast('Sesión cerrada');
+  }
 };
 const issueTerm = n => 'Critic · ' + n.id;
 async function findIssue(n) {
@@ -836,7 +869,7 @@ async function mountComments(n) {
   if (draft && draft.id === n.id) ta.value = draft.text;
   ta.addEventListener('input', () => { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 180) + 'px'; });
   $('#cmtPub').onclick = () => publishComment(n);
-  if ($('#ghOut')) $('#ghOut').onclick = e => { e.preventDefault(); GH.logout(); mountComments(n); };
+  if ($('#ghOut')) $('#ghOut').onclick = async e => { e.preventDefault(); await GH.logout(); mountComments(n); };
   loadComments(n);
   if (draft && draft.id === n.id && draft.auto && GH.token) { LS.set('draft', { ...draft, auto: false }); publishComment(n); }
 }
@@ -861,8 +894,8 @@ async function publishComment(n) {
     let num = await findIssue(n);
     if (!num) {
       const body = JSON.stringify({ title: issueTerm(n), body: `# ${n.tTitle || n.title}\n\n${n.src} · ${n.link}` });
-      const r = await nreq('POST', `${UT_API}/repos/${GH_REPO}/issues?label=comentarios`, { 'Content-Type': 'application/json', Accept: 'application/vnd.github+json', Authorization: 'token ' + GH.token }, body);
-      if (r.status === 401) { GH.logout(false); throw new Error('La sesión venció, volvé a publicar'); }
+      const r = await nreq('POST', `${UT_API}/repos/${GH_REPO}/issues?label=comentarios`, { 'Content-Type': 'application/json', Accept: 'application/vnd.github+json' }, body, true);
+      if (r.status === 401) { await GH.logout(false); throw new Error('La sesión venció, volvé a publicar'); }
       if (r.status !== 201) throw new Error('No se pudo crear el hilo (' + r.status + ')');
       num = JSON.parse(r.text).number;
       const map = LS.get('issues', {}); map[n.id] = num; LS.set('issues', map);
@@ -1003,10 +1036,10 @@ function openSearch() {
 function openSettings() {
   const st = S.feedStatus;
   openSheet(`<div class="d-pad" style="padding-top:calc(70px + var(--safe-top))"><h2 class="sec">Ajustes</h2>
-    <div class="field"><label>Clave de TMDB</label><input type="text" id="kT" value="${esc(CFG.tmdbKey)}" placeholder="API Key (v3) o token de lectura" autocomplete="off">
+    <div class="field"><label>Clave de TMDB</label><div class="key-in"><input type="password" id="kT" value="${esc(Secrets.tmdb)}" placeholder="${BUILD.tmdbKey && !Secrets.tmdb ? 'Usando la clave incluida en la app' : 'API Key (v3) o token de lectura'}" autocomplete="off" autocapitalize="off" spellcheck="false"><button type="button" class="key-eye" data-eye="kT">Mostrar</button></div>
       <small>Necesaria para cartelera, plataformas, tráilers y fichas. Gratis en <a href="https://www.themoviedb.org/settings/api">themoviedb.org › Ajustes › API</a>.</small></div>
-    <div class="field"><label>Clave de OMDb (opcional)</label><input type="text" id="kO" value="${esc(CFG.omdbKey)}" placeholder="Para mostrar el puntaje de IMDb" autocomplete="off">
-      <small>Gratis en <a href="https://www.omdbapi.com/apikey.aspx">omdbapi.com</a>. Sin ella, la ficha igual enlaza a IMDb.</small></div>
+    <div class="field"><label>Clave de OMDb (opcional)</label><div class="key-in"><input type="password" id="kO" value="${esc(Secrets.omdb)}" placeholder="${BUILD.omdbKey && !Secrets.omdb ? 'Usando la clave incluida en la app' : 'Para mostrar el puntaje de IMDb'}" autocomplete="off" autocapitalize="off" spellcheck="false"><button type="button" class="key-eye" data-eye="kO">Mostrar</button></div>
+      <small>Gratis en <a href="https://www.omdbapi.com/apikey.aspx">omdbapi.com</a>. Sin ella, la ficha igual enlaza a IMDb.${Secrets.native ? ' Las claves se guardan cifradas en el teléfono.' : ''}</small></div>
     <div class="field"><label>País</label><select id="kR">${[['AR', 'Argentina'], ['MX', 'México'], ['CL', 'Chile'], ['CO', 'Colombia'], ['PE', 'Perú'], ['UY', 'Uruguay'], ['US', 'Estados Unidos'], ['ES', 'España']].map(([c, n]) => `<option value="${c}" ${CFG.region === c ? 'selected' : ''}>${n}</option>`).join('')}</select>
       <small>Define cartelera, fechas de estreno y plataformas disponibles.</small></div>
     <label class="sw"><span><b>Traducir al español</b><br><small style="color:var(--dim)">Notas de medios en inglés</small></span><input type="checkbox" id="kTr" ${CFG.translate ? 'checked' : ''}></label>
@@ -1015,14 +1048,19 @@ function openSettings() {
     <h2 class="sec">Fuentes de noticias</h2>
     ${FEEDS.map(f => { const s = st[f.id]; return `<label class="src-row"><span>${esc(f.name)} <span class="badge">${f.lang.toUpperCase()}</span><br><span class="st ${s ? (s.ok ? 'ok' : 'err') : ''}">${s ? (s.ok ? `${s.n} notas · ${ago(s.at)}` : 'Error: ' + esc(s.err)) : 'sin cargar'}</span></span><input type="checkbox" data-feed="${f.id}" ${CFG.off.includes(f.id) ? '' : 'checked'}></label>`; }).join('')}
     <div class="btns"><button class="btn" id="saveCfg">Guardar</button><button class="btn ghost" id="clearCache">Borrar caché</button></div>
-    ${window.CriticNative ? `<div class="btns"><button class="btn ghost" id="chkUpd">Buscar actualizaciones · v1.0.${window.CriticNative.versionCode()}</button></div>` : ''}
+    ${Native.available ? `<div class="btns"><button class="btn ghost" id="chkUpd">Buscar actualizaciones <span id="verLbl"></span></button></div>` : ''}
     <div class="foot">Critic usa la API de TMDB pero no está avalada ni certificada por TMDB. Disponibilidad en plataformas provista por JustWatch. IMDb es marca de IMDb.com. Videos de YouTube.</div></div>`);
-  $('#saveCfg').onclick = () => {
-    CFG.tmdbKey = $('#kT').value.trim(); CFG.omdbKey = $('#kO').value.trim(); CFG.region = $('#kR').value;
+  document.querySelectorAll('[data-eye]').forEach(b => b.onclick = () => { const i = $('#' + b.dataset.eye); const show = i.type === 'password'; i.type = show ? 'text' : 'password'; b.textContent = show ? 'Ocultar' : 'Mostrar'; });
+  Native.info.then(i => { const l = $('#verLbl'); if (l && i) l.textContent = '· v' + (i.versionName || '1.0.' + i.versionCode); });
+  $('#saveCfg').onclick = async () => {
+    const kT = $('#kT').value.trim(), kO = $('#kO').value.trim();
+    try { await Secrets.set('tmdb', kT); await Secrets.set('omdb', kO); }
+    catch (e) { toast('No se pudieron guardar las claves: ' + e.message); return; }
+    CFG.tmdbKey = kT || BUILD.tmdbKey || ''; CFG.omdbKey = kO || BUILD.omdbKey || ''; CFG.region = $('#kR').value;
     CFG.translate = $('#kTr').checked;
     CFG.channels = $('#kC').value.split(/\n+/).map(s => s.trim()).filter(Boolean);
     CFG.off = [...document.querySelectorAll('[data-feed]')].filter(c => !c.checked).map(c => c.dataset.feed);
-    LS.set('cfg', CFG); S.tmdb = {}; S.trailersAt = 0;
+    saveCfg(); S.tmdb = {}; S.trailersAt = 0;
     toast('Ajustes guardados'); back(); refresh(true);
   };
   if ($('#chkUpd')) $('#chkUpd').onclick = () => { CriticUpd.dismissed = false; CriticUpd.check(true); };
@@ -1074,35 +1112,44 @@ async function refresh(force) {
   finally { b.classList.remove('spin'); }
 }
 
-render();
-refresh(false);
-// Vuelta del inicio de sesión con GitHub
-(async () => {
+async function boot() {
+  await Secrets.load();
+  CFG = loadCfg();
+  render();
+  refresh(false);
+  setTimeout(() => CriticUpd.check(false), 2500);
+  // Vuelta del inicio de sesión con GitHub
   const session = new URLSearchParams(location.search).get('utterances');
   if (!session) return;
   history.replaceState(null, '', location.pathname);
-  window.CriticNative?.clearHistory?.();
+  if (Native.available) Native.call('clearHistory').catch(() => {});
   try { await GH.finishLogin(session); toast('Sesión iniciada como ' + GH.user.login); }
   catch (e) { toast(e.message); }
   const last = LS.get('lastNews');
   if (last) setTimeout(() => openNews(last, true), 300);
-})();
+}
 document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - S.newsAt > 15 * 60e3) refresh(false); });
 
-/* ---------- Actualización automática desde GitHub Releases ---------- */
+/* ---------- Actualización automática desde GitHub Releases ----------
+   Android solo baja archivos del repo oficial y, antes de instalar, verifica SHA-256 (si está publicado),
+   paquete, versión mayor y la misma firma que la app instalada. */
 const REPO = 'demarext-vorder/Critic';
-const CriticUpd = window.CriticUpd = {
+const CriticUpd = {
   rel: null, waitPerm: false, checkedAt: 0, dismissed: false,
   async check(manual) {
-    const N = window.CriticNative; if (!N) return;
+    if (!Native.available) return;
     if (!manual && (this.dismissed || Date.now() - this.checkedAt < 30 * 60e3)) return;
     this.checkedAt = Date.now();
     try {
+      const info = await Native.info;
+      const mine = info ? Number(info.versionCode) : 0;
       const r = await get(`https://api.github.com/repos/${REPO}/releases/latest`, 'json');
+      if (r.draft || r.prerelease) { if (manual) toast('Ya tenés la última versión'); return; }
       const num = parseInt(String(r.tag_name || '').split('.').pop(), 10);
       const apk = (r.assets || []).find(a => /\.apk$/i.test(a.name));
-      if (!apk || !(num > N.versionCode())) { if (manual) toast('Ya tenés la última versión'); return; }
-      this.rel = { num, url: apk.browser_download_url, name: r.name || r.tag_name, size: apk.size };
+      if (!apk || !mine || !(num > mine)) { if (manual) toast('Ya tenés la última versión'); return; }
+      const sha = (r.assets || []).find(a => a.name === apk.name + '.sha256');
+      this.rel = { num, url: apk.browser_download_url, sha: sha ? sha.browser_download_url : '', name: r.name || r.tag_name, size: apk.size || 0 };
       this.show();
     } catch (e) { if (manual) toast('No pude buscar actualizaciones'); }
   },
@@ -1116,36 +1163,43 @@ const CriticUpd = window.CriticUpd = {
       <div class="btns"><button class="btn" id="updGo">Actualizar ahora</button><button class="btn ghost" id="updLater">Después</button></div></div>`;
     requestAnimationFrame(() => m.classList.add('on'));
     $('#updGo').onclick = () => this.start();
-    $('#updLater').onclick = () => { this.dismissed = true; this.close(); };
+    $('#updLater').onclick = () => { this.dismissed = true; Native.call('update.cancel').catch(() => {}); this.close(); };
   },
   close() { const m = $('#upd'); if (m) { m.classList.remove('on'); setTimeout(() => m.remove(), 250); } },
   status(t) { const s = $('#upd .upd-st'); if (s) { s.hidden = false; s.textContent = t; } },
   start() {
     $('#upd .btns').hidden = true; $('#upd .upd-bar').hidden = false;
-    this.status('Descargando…'); window.CriticNative.download(this.rel.url);
+    this.status('Descargando…');
+    Native.call('update.download', { url: this.rel.url, sha: this.rel.sha, size: this.rel.size }).catch(e => this.fail(e.message));
   },
   progress(p) { const b = $('#upd .upd-bar i'); if (b) b.style.width = p + '%'; this.status(`Descargando… ${p}%`); },
-  done() { this.status('Listo. Abriendo el instalador…'); this.install(); },
-  install() {
-    const N = window.CriticNative;
-    if (!N.canInstall()) {
-      this.waitPerm = true;
-      this.status('Activá "Permitir de esta fuente" para Critic y volvé a la app.');
-      return N.openInstallSettings();
-    }
-    this.waitPerm = false;
-    if (!N.install()) this.fail('No se pudo abrir el instalador');
-    else this.status('Tocá "Actualizar" en la ventana de Android.');
+  done() { this.status('Verificado. Abriendo el instalador…'); this.install(); },
+  async install() {
+    try {
+      if (!(await Native.call('canInstall'))) {
+        this.waitPerm = true;
+        this.status('Activá "Permitir de esta fuente" para Critic y volvé a la app.');
+        return Native.call('openInstallSettings');
+      }
+      this.waitPerm = false;
+      if (!(await Native.call('update.install'))) this.fail('No se pudo abrir el instalador');
+      else this.status('Tocá "Actualizar" en la ventana de Android.');
+    } catch (e) { this.fail(e.message); }
   },
   fail(msg) {
     this.status('Error: ' + msg);
     const b = $('#upd .btns'); if (b) { b.hidden = false; $('#updGo').textContent = 'Reintentar'; }
-    $('#upd .upd-bar').hidden = true;
+    const bar = $('#upd .upd-bar'); if (bar) bar.hidden = true;
   }
 };
-document.addEventListener('visibilitychange', () => {
+Native.on('upd', m => {
+  if (m.type === 'progress') CriticUpd.progress(m.p);
+  else if (m.type === 'done') CriticUpd.done();
+  else if (m.type === 'fail') CriticUpd.fail(m.e);
+});
+document.addEventListener('visibilitychange', async () => {
   if (document.hidden) return;
-  if (CriticUpd.waitPerm && window.CriticNative?.canInstall()) CriticUpd.install();
+  if (CriticUpd.waitPerm) { try { if (await Native.call('canInstall')) CriticUpd.install(); } catch {} }
   else CriticUpd.check(false);
 });
-setTimeout(() => CriticUpd.check(false), 2500);
+boot();

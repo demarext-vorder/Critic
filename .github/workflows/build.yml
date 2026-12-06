@@ -1,18 +1,30 @@
 name: Compilar APK
 
+# main            → compila, verifica y publica el release (lo que baja el actualizador de la app).
+# develop/**, PR  → compila y verifica; el APK queda solo como artefacto de prueba (nunca como release).
 on:
   push:
+    branches: [ main, 'develop/**' ]
+  pull_request:
     branches: [ main ]
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Preparar clave de firma (secreto SIGNING_KEY)
         env:
@@ -23,10 +35,14 @@ jobs:
             exit 1
           fi
           PASS="${SIGNING_KEY%%:*}"
-          echo "${SIGNING_KEY#*:}" | base64 -d > "$RUNNER_TEMP/critic.p12"
           echo "::add-mask::$PASS"
+          echo "${SIGNING_KEY#*:}" | base64 -d > "$RUNNER_TEMP/critic.p12"
           echo "CRITIC_KEY_PASS=$PASS" >> "$GITHUB_ENV"
           echo "CRITIC_KEYSTORE=$RUNNER_TEMP/critic.p12" >> "$GITHUB_ENV"
+
+      - name: Marcar compilación de desarrollo
+        if: github.ref != 'refs/heads/main'
+        run: echo "CRITIC_VERSION_SUFFIX=-dev" >> "$GITHUB_ENV"
 
       - uses: actions/setup-java@v4
         with:
@@ -46,20 +62,43 @@ jobs:
             printf 'window.CRITIC_CONFIG = { tmdbKey: "%s", omdbKey: "%s" };\n' "$TMDB_KEY" "$OMDB_KEY" > app/src/main/assets/config.js
           fi
 
+      - name: Revisar sintaxis de JavaScript
+        run: for f in app/src/main/assets/*.js; do node --check "$f"; done
+
       - name: Compilar
         run: gradle assembleRelease --no-daemon --stacktrace
 
-      - name: Verificar firma
+      - name: Verificar firma, paquete y checksum
         run: |
           APK=app/build/outputs/apk/release/app-release.apk
           test -f "$APK" || { echo "::error::No se generó un APK firmado"; exit 1; }
-          "$ANDROID_HOME"/build-tools/$(ls "$ANDROID_HOME"/build-tools | sort -V | tail -1)/apksigner verify --print-certs "$APK" | grep -i "SHA-256"
+          BT="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
+          "$BT/apksigner" verify --print-certs "$APK" | grep -i "SHA-256"
+          PKG=$("$BT/aapt2" dump packagename "$APK")
+          [ "$PKG" = "ar.vorder.critic" ] || { echo "::error::Paquete inesperado: $PKG"; exit 1; }
           cp "$APK" Critic.apk
+          sha256sum Critic.apk | cut -d' ' -f1 > Critic.apk.sha256
+          echo "SHA-256: $(cat Critic.apk.sha256)"
+          rm -f "$RUNNER_TEMP/critic.p12"
 
       - uses: actions/upload-artifact@v4
         with:
           name: Critic-APK
-          path: Critic.apk
+          path: |
+            Critic.apk
+            Critic.apk.sha256
+          retention-days: 14
+
+  release:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Critic-APK
 
       - name: Publicar release
         uses: softprops/action-gh-release@v2
@@ -69,7 +108,10 @@ jobs:
           body: |
             APK listo para instalar. Descargá **Critic.apk** desde Assets.
             La app avisa sola cuando hay versión nueva y se actualiza desde adentro, sin desinstalar.
-          files: Critic.apk
+            `Critic.apk.sha256` es el checksum que la app verifica antes de instalar.
+          files: |
+            Critic.apk
+            Critic.apk.sha256
           make_latest: true
 
       - name: Retirar la v1.0.1 (firmada con la clave expuesta)
