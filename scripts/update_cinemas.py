@@ -40,6 +40,9 @@ def compact(els):
         name = (t.get('name') or t.get('brand') or '').strip()
         if not name or lat is None or lon is None:
             continue
+        # Cines cerrados o en desuso marcados en el mapa
+        if 'cerrad' in name.lower() or 'closed' in name.lower() or t.get('disused') == 'yes' or any(k.startswith(('disused:', 'abandoned:')) for k in t):
+            continue
         key = (name.lower(), round(lat, 3), round(lon, 3))
         if key in seen:
             continue

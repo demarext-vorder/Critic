@@ -824,7 +824,7 @@ async function bundledCinemas() {
   try {
     const r = await fetch('cines.json', { cache: 'no-cache' });
     const d = r.ok ? await r.json() : null;
-    BUNDLED = (d && d.cines || []).map(c => ({ name: c.n, brand: c.b || '', lat: c.lat, lon: c.lon, addr: c.a || '', web: safeUrl(c.w || '') }));
+    BUNDLED = (d && d.cines || []).filter(c => !/cerrad|closed/i.test(c.n)).map(c => ({ name: c.n, brand: c.b || '', lat: c.lat, lon: c.lon, addr: c.a || '', web: safeUrl(c.w || '') }));
   } catch { BUNDLED = []; }
   return BUNDLED;
 }
@@ -856,7 +856,7 @@ async function liveCinemas(loc) {
   if (!els) throw new Error('Los servidores de mapas no respondieron. Probá en un rato');
   const list = els.map(e => {
     const t = e.tags, name = t.name || t.brand;
-    if (!name || e.lat == null || isNaN(e.lat)) return null;
+    if (!name || e.lat == null || isNaN(e.lat) || /cerrad|closed/i.test(name) || t.disused === 'yes') return null;
     const addr = [t['addr:street'] && (t['addr:street'] + (t['addr:housenumber'] ? ' ' + t['addr:housenumber'] : '')), t['addr:city']].filter(Boolean).join(', ');
     return { name, brand: t.brand || t.operator || '', lat: e.lat, lon: e.lon, addr, web: safeUrl(t.website || t['contact:website'] || '') };
   }).filter(Boolean);
