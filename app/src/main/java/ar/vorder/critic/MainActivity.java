@@ -22,6 +22,8 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 
+import androidx.browser.customtabs.CustomTabColorSchemeParams;
+import androidx.browser.customtabs.CustomTabsIntent;
 import androidx.webkit.WebViewAssetLoader;
 
 /**
@@ -38,6 +40,7 @@ public class MainActivity extends Activity {
     private View fullView;
     private WebChromeClient.CustomViewCallback fullCallback;
     private NativeBridge bridge;
+    private LocationHelper location;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -46,6 +49,7 @@ public class MainActivity extends Activity {
         w.setStatusBarColor(BG);
         w.setNavigationBarColor(BG);
 
+        location = new LocationHelper(this);
         root = new FrameLayout(this);
         root.setBackgroundColor(BG);
         setContentView(root);
@@ -163,6 +167,33 @@ public class MainActivity extends Activity {
         setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
         if (fullCallback != null) fullCallback.onCustomViewHidden();
         fullCallback = null;
+    }
+
+    LocationHelper location() { return location; }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(requestCode, permissions, results);
+        if (requestCode == LocationHelper.REQ) {
+            boolean ok = results.length > 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED;
+            location.onPermissionResult(ok);
+        }
+    }
+
+    /** Abre una página (por ejemplo, funciones de un cine) en una ventana dentro de Critic (Custom Tab). */
+    void openInApp(Uri u) {
+        try {
+            CustomTabsIntent tab = new CustomTabsIntent.Builder()
+                    .setDefaultColorSchemeParams(new CustomTabColorSchemeParams.Builder()
+                            .setToolbarColor(BG).setNavigationBarColor(BG).build())
+                    .setColorScheme(CustomTabsIntent.COLOR_SCHEME_DARK)
+                    .setShowTitle(true)
+                    .setShareState(CustomTabsIntent.SHARE_STATE_OFF)
+                    .build();
+            tab.launchUrl(this, u);
+        } catch (Exception e) {
+            openExternal(u);
+        }
     }
 
     private void openExternal(Uri u) {

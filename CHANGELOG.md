@@ -3,6 +3,8 @@
 ## [Sin publicar] — Critic 2.0 (rama `develop/critic-2.0`)
 
 ### Cartelera
+- "Ver funciones cerca": con tu ubicación aproximada, lista los cines más cercanos (OpenStreetMap) ordenados por distancia; las funciones de cada cine se abren dentro de la app.
+- Se quitó la fila de cadenas de cine.
 - La compilación incluye la clave de TMDB: cartelera, destacadas "En cines", fichas y tráileres funcionan sin configurar nada.
 - Nueva sección Cartelera (en el menú): películas en cines de Argentina, tráiler priorizando español latino y botón "Funciones en …" según la cadena elegida (Cinemark, Cinépolis, Showcase, IMAX, Cinemacenter, Atlas, Cinema Adrogué).
 - Ajustes ya no pide claves de TMDB ni OMDb: van incluidas en la compilación (secretos TMDB_KEY / OMDB_KEY).

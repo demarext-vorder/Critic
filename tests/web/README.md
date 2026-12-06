@@ -9,7 +9,8 @@ python tests/web/test_fase1_seguridad.py      # migración de credenciales, CSP,
 python tests/web/test_fase1_actualizador.py   # flujo del actualizador del lado JS
 python tests/web/test_fase2_estabilidad.py    # 26 escenarios de estabilidad
 python tests/web/test_feed_y_menu.py          # menú de secciones y tráilers en el feed
-python tests/web/test_cartelera.py             # cartelera, cadenas de cine y tráiler latino
+python tests/web/test_cartelera.py             # cartelera y tráiler latino
+python tests/web/test_cines_cercanos.py        # cines cercanos por ubicación y funciones dentro de la app
 ```
 
 No reemplazan la prueba en un teléfono real (puente nativo, Keystore, instalador de Android).

@@ -199,6 +199,21 @@ final class NativeBridge {
                     if (store.put(k, v)) ok(r, id, true); else fail(r, id, "No se pudo guardar de forma segura");
                     return;
                 }
+                case "location.get":
+                    act.runOnUiThread(() -> act.location().get(new LocationHelper.Callback() {
+                        @Override public void ok(double lat, double lon) {
+                            try { JSONObject o = new JSONObject(); o.put("lat", lat); o.put("lon", lon); NativeBridge.ok(r, id, o); } catch (Exception ignored) { }
+                        }
+                        @Override public void fail(String msg) { NativeBridge.fail(r, id, msg); }
+                    }));
+                    return;
+                case "openInApp": {
+                    final Uri u = Uri.parse(a.optString("url"));
+                    if (!"https".equals(u.getScheme()) || Net.isLocalOrIp(u.getHost())) { fail(r, id, "Dirección no permitida"); return; }
+                    act.runOnUiThread(() -> act.openInApp(u));
+                    ok(r, id, true);
+                    return;
+                }
                 case "gh.login":
                     io.execute(() -> ghLogin(r, id, a.optString("session")));
                     return;

@@ -38,7 +38,9 @@ final class SafeProxy {
             // Datos de películas y traducción
             "api.themoviedb.org", "omdbapi.com", "translate.googleapis.com",
             // Releases (buscar actualizaciones)
-            "api.github.com"
+            "api.github.com",
+            // Cines cercanos (OpenStreetMap)
+            "overpass-api.de", "overpass.kumi.systems"
     };
 
     private static final long MAX_BYTES = 8L * 1024 * 1024;

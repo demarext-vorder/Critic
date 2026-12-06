@@ -775,7 +775,7 @@ function carteleraCard(m) {
     <button class="cart-poster" data-movie="${m.id}">${img(TMDB_IMG(m.poster_path), m.title)}${m.vote_average ? `<span class="rate">★ ${m.vote_average.toFixed(1)}</span>` : ''}</button>
     <div class="cart-info"><h3>${esc(m.title)}</h3><small>${m.release_date ? 'Estreno ' + fmtDate(m.release_date) : ''}</small>
       <button class="btn cart-tr" data-ctr="${m.id}" data-title="${esc(m.title)}"><svg viewBox="0 0 24 24"><path d="M7 4.5l13 7.5-13 7.5z"/></svg>Tráiler</button>
-      <a class="btn ghost cart-fn" href="${esc(chainNow().url)}" target="_blank" rel="noopener" data-cfn="${esc(m.title)}">Funciones en ${esc(chainNow().name)}</a></div>
+      <button class="btn ghost cart-fn" data-cfn="${m.id}">📍 Ver funciones cerca</button></div>
   </article>`;
 }
 async function playCarteleraTrailer(id, title, btn) {
@@ -789,10 +789,88 @@ async function playCarteleraTrailer(id, title, btn) {
   } catch (e) { DIAG.add('tráiler cartelera', e.message); toast('No pude cargar el tráiler'); }
   finally { btn.disabled = false; btn.innerHTML = old; }
 }
-// El enlace abre el sitio de la cadena en el navegador; acá solo se copia el título para buscarlo allá
-function openShowtimes(title) {
-  try { navigator.clipboard?.writeText(title)?.catch?.(() => {}); } catch {}
-  toast(`Abriendo ${chainNow().name}: buscá «${title}» (título copiado)`);
+/* Cines cercanos: OpenStreetMap (Overpass) + ubicación aproximada del teléfono.
+   Las funciones se ven en la página de cada cine, abierta dentro de Critic. */
+const OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter'];
+function chainFor(name) {
+  const n = (name || '').toLowerCase();
+  if (/cinemark|hoyts/.test(n)) return CHAINS.find(c => c.id === 'cinemark');
+  if (/cin[eé]polis|village/.test(n)) return CHAINS.find(c => c.id === 'cinepolis');
+  if (/imax|showcase/.test(n)) return CHAINS.find(c => c.id === 'showcase');
+  if (/cinemacenter|cinema center/.test(n)) return CHAINS.find(c => c.id === 'cinemacenter');
+  if (/atlas/.test(n)) return CHAINS.find(c => c.id === 'atlas');
+  if (/adrogu/.test(n)) return CHAINS.find(c => c.id === 'adrogue');
+  return null;
+}
+function distKm(a, b) {
+  const R = 6371, r = x => x * Math.PI / 180;
+  const dLat = r(b.lat - a.lat), dLon = r(b.lon - a.lon);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(r(a.lat)) * Math.cos(r(b.lat)) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+}
+let LOC = null;   // { lat, lon, at } solo en memoria
+async function myLocation() {
+  if (LOC && Date.now() - LOC.at < 15 * 60e3) return LOC;
+  let p;
+  if (Native.available) p = await Native.call('location.get', {}, 25000);
+  else p = await new Promise((res, rej) => navigator.geolocation ? navigator.geolocation.getCurrentPosition(x => res({ lat: x.coords.latitude, lon: x.coords.longitude }), () => rej(new Error('Sin permiso de ubicación')), { timeout: 15000, maximumAge: 900000 }) : rej(new Error('Ubicación no disponible')));
+  LOC = { lat: p.lat, lon: p.lon, at: Date.now() };
+  return LOC;
+}
+async function nearbyCinemas(loc) {
+  const key = loc.lat.toFixed(2) + ',' + loc.lon.toFixed(2);
+  const cache = LS.get('cines', null);
+  if (cache && cache.key === key && Date.now() - cache.at < 7 * 864e5) return cache.list;
+  const q = `[out:json][timeout:20];(node["amenity"="cinema"](around:30000,${loc.lat},${loc.lon});way["amenity"="cinema"](around:30000,${loc.lat},${loc.lon}););out center tags 80;`;
+  let data = null, last;
+  for (const base of OVERPASS) {
+    try { data = await get(base + '?data=' + encodeURIComponent(q), 'json'); break; } catch (e) { last = e; }
+  }
+  if (!data) throw last || new Error('No pude buscar cines');
+  const list = (data.elements || []).map(e => {
+    const t = e.tags || {}, lat = e.lat ?? e.center?.lat, lon = e.lon ?? e.center?.lon;
+    const name = t.name || t.brand; if (!name || lat == null) return null;
+    const addr = [t['addr:street'] && (t['addr:street'] + (t['addr:housenumber'] ? ' ' + t['addr:housenumber'] : '')), t['addr:city']].filter(Boolean).join(', ');
+    return { name, brand: t.brand || t.operator || '', lat, lon, addr, web: safeUrl(t.website || t['contact:website'] || '') };
+  }).filter(Boolean);
+  LS.set('cines', { key, at: Date.now(), list });
+  return list;
+}
+function showtimesUrl(c, title) {
+  const ch = chainFor(c.name + ' ' + c.brand);
+  if (c.web && /^https:/.test(c.web)) return c.web;
+  if (ch) return ch.url;
+  return 'https://www.google.com/search?q=' + encodeURIComponent(`${c.name} ${title} funciones`);
+}
+function openInApp(url) {
+  if (Native.available) Native.call('openInApp', { url }).catch(e => toast(e.message));
+  else window.open(url, '_blank', 'noopener');
+}
+async function openShowtimes(id, replay = false) {
+  const m = (S.cartelera || []).find(x => String(x.id) === String(id)); if (!m) return;
+  const tok = sheetScreen(() => openShowtimes(id, true), replay);
+  drawSheet(`<div class="d-pad" style="padding-top:calc(70px + var(--safe-top))">
+    <div class="st-head"><div class="st-poster">${img(TMDB_IMG(m.poster_path), m.title)}</div>
+      <div><h2>${esc(m.title)}</h2><small>${m.release_date ? 'Estreno ' + fmtDate(m.release_date) : ''}</small>
+      <button class="btn cart-tr" data-ctr="${m.id}" data-title="${esc(m.title)}"><svg viewBox="0 0 24 24"><path d="M7 4.5l13 7.5-13 7.5z"/></svg>Tráiler</button></div></div>
+    <h2 class="sec">Cines cerca tuyo</h2>
+    <div id="stList"><div class="cmt-empty">Buscando tu ubicación…</div></div>
+    <div class="foot">Cines: © colaboradores de OpenStreetMap. Tu ubicación aproximada solo se usa para ordenar los cines por cercanía. Los horarios se ven en la página de cada cine.</div></div>`);
+  const out = h => { if (sheetLive(tok) && $('#stList')) $('#stList').innerHTML = h; };
+  try {
+    const loc = await myLocation();
+    out('<div class="cmt-empty">Buscando cines cercanos…</div>');
+    const list = (await nearbyCinemas(loc)).map(c => ({ ...c, km: distKm(loc, c) })).sort((a, b) => a.km - b.km).slice(0, 15);
+    if (!list.length) return out('<div class="empty"><div class="big">🎬</div><h3>No encontramos cines cerca</h3>Probá de nuevo más tarde.</div>');
+    S.stCines = list;
+    out(list.map((c, i) => `<button class="st-cine" data-stc="${i}" data-title="${esc(m.title)}">
+      <div><b>${esc(c.name)}</b><small>${esc(c.addr || chainFor(c.name + ' ' + c.brand)?.name || '')}</small></div>
+      <span class="st-km">${c.km < 1 ? Math.round(c.km * 1000) + ' m' : c.km.toFixed(1) + ' km'}</span>
+      <span class="st-go">Ver funciones ›</span></button>`).join(''));
+  } catch (e) {
+    DIAG.add('cines cercanos', e.message);
+    out(`<div class="empty"><div class="big">📍</div><h3>${/permiso/i.test(e.message) ? 'Necesitamos tu ubicación' : 'No pude buscar cines'}</h3>${esc(e.message)}.<div class="btns"><button class="btn" data-retry>Reintentar</button></div></div>`);
+  }
 }
 function needKey(what) {
   return `<div class="empty"><div class="big">🎬</div><h3>Falta conectar TMDB</h3>
@@ -842,16 +920,15 @@ const views = {
     startHero();
   },
   async cartelera(rid) {
-    const cur = chainNow();
     V.innerHTML = `<h2 class="sec">Cartelera <small>Argentina</small></h2>
-      <p class="note">Elegí tu cadena de cines: el botón de cada película te lleva a sus funciones.</p>
-      <div class="chips">${CHAINS.map(c => `<button class="chip ${c.id === cur.id ? 'on' : ''}" data-chain="${c.id}">${esc(c.name)}${c.note ? ` <small>· ${esc(c.note)}</small>` : ''}</button>`).join('')}</div>
+      <p class="note">Tocá "Ver funciones cerca" para ver los cines más cercanos y sus horarios.</p>
       <div class="cart-list" id="cartBox">${hasTmdb() ? '<div class="cart-card"><div class="cart-poster sk"></div><div class="cart-info"><div class="sk" style="height:60px"></div></div></div>'.repeat(4) : ''}</div>
-      <div class="foot">Películas y tráileres: TMDB. Horarios y entradas en el sitio de cada cadena.</div>`;
+      <div class="foot">Películas y tráileres: TMDB. Cines: OpenStreetMap.</div>`;
     if (!hasTmdb()) { $('#cartBox').innerHTML = `<div class="empty"><div class="big">🎬</div><h3>Cartelera no disponible</h3>Falta configurar la clave de TMDB en la compilación de la app.</div>`; return; }
     try {
       const list = await nowPlaying();
       if (rid !== S.rid) return;
+      S.cartelera = list;
       $('#cartBox').innerHTML = list.length ? list.map(carteleraCard).join('') : '<div class="empty">No hay películas en cartelera por ahora.</div>';
     } catch (e) { if (rid === S.rid) $('#cartBox').innerHTML = errBox('No pude cargar la cartelera', e); }
   },
@@ -1309,11 +1386,11 @@ function openSettings(replay = false) {
 
 /* ---------- Eventos ---------- */
 document.addEventListener('click', e => {
-  const ch = e.target.closest('[data-chain],[data-ctr],[data-cfn]');
+  const ch = e.target.closest('[data-ctr],[data-cfn],[data-stc]');
   if (ch) {
-    if (ch.dataset.chain) { LS.set('chain', ch.dataset.chain); render(); }
-    else if (ch.dataset.ctr) playCarteleraTrailer(ch.dataset.ctr, ch.dataset.title, ch);
-    else openShowtimes(ch.dataset.cfn);
+    if (ch.dataset.ctr) playCarteleraTrailer(ch.dataset.ctr, ch.dataset.title, ch);
+    else if (ch.dataset.cfn) openShowtimes(ch.dataset.cfn);
+    else { const c = (S.stCines || [])[+ch.dataset.stc]; if (c) openInApp(showtimesUrl(c, ch.dataset.title)); }
     return;
   }
   const y = e.target.closest('[data-ytr]');
