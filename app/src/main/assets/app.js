@@ -364,7 +364,7 @@ function openTrailer(vid) {
       <iframe id="trFrame" src="${src}" allow="autoplay; encrypted-media; picture-in-picture" referrerpolicy="strict-origin-when-cross-origin"></iframe>
       <div class="tr-touch" id="trTouch"></div><div class="tr-fb" id="trFb"></div>
     </div>
-    <div class="tr-ctrl"><button class="cc-btn ${cc ? 'on' : ''}" id="ccBtn"><b>CC</b><span>${cc ? 'Subtítulos activados' : 'Subtítulos desactivados'}</span></button>
+    <div class="tr-ctrl"><button class="cc-btn ${cc ? 'on' : ''}" id="ccBtn"><b>CC</b><span>Subtítulos ${cc ? 'sí' : 'no'}</span></button>
       <a class="read-link" style="margin:0" href="https://www.youtube.com/watch?v=${esc(vid)}">Ver en YouTube <svg viewBox="0 0 24 24"><path d="M7 17L17 7M9 7h8v8"/></svg></a></div></div>`, true, false);
   PLAYER.cc = cc; PLAYER.playing = true;
   setKeepOn(true);
@@ -382,7 +382,7 @@ function toggleCC() {
   const send = (func, args) => f.contentWindow.postMessage(JSON.stringify({ event: 'command', func, args }), '*');
   if (PLAYER.cc) { send('loadModule', ['captions']); send('setOption', ['captions', 'track', { languageCode: 'es-419' }]); send('setOption', ['captions', 'track', { languageCode: 'es' }]); }
   else { send('unloadModule', ['captions']); send('unloadModule', ['cc']); }
-  const b = $('#ccBtn'); b.classList.toggle('on', PLAYER.cc); b.querySelector('span').textContent = PLAYER.cc ? 'Subtítulos activados' : 'Subtítulos desactivados';
+  const b = $('#ccBtn'); b.classList.toggle('on', PLAYER.cc); b.querySelector('span').textContent = PLAYER.cc ? 'Subtítulos sí' : 'Subtítulos no';
 }
 // Estado del reproductor: la pantalla queda encendida solo mientras el video se reproduce
 window.addEventListener('message', e => {
