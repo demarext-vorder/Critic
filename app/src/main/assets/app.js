@@ -733,21 +733,17 @@ const skeleton = n => Array.from({ length: n }, () => '<div class="news"><div cl
 const V = $('#view');
 const views = {
   async noticias(rid) {
-    const srcs = [...new Set(S.news.map(n => n.src))];
-    const f = S.filter.news;
+    const f = S.filter.news = 'all';   // sin filtro por medio: el feed muestra todas las fuentes
     // Destacadas: las primeras notas con imagen. No se repiten en la lista de abajo.
     const heroNews = S.news.filter(n => n.image).slice(0, 6);
     const heroIds = new Set(heroNews.map(n => n.id));
     const newsHero = () => heroHTML(heroNews.map(n => ({ img: n.image, kick: n.src, title: showTitle(n), sub: ago(n.date), attr: `data-news="${n.id}" data-nid="${n.id}"` })));
     const list = S.news.filter(n => (f === 'all' || n.src === f) && !heroIds.has(n.id));
     S.feedList = list;
-    V.innerHTML = `<div id="heroBox">${hasTmdb() ? '<div class="hero sk"></div>' : newsHero()}</div><div id="forYouBox"></div><div id="stripBox"></div>
-      <h2 class="sec">Últimas noticias <small>${S.news.length} notas</small></h2>
-      <div class="chips">${['all', ...srcs].map(s => `<button class="chip ${s === f ? 'on' : ''}" data-fnews="${esc(s)}">${s === 'all' ? 'Todas' : esc(s)}</button>`).join('')}</div>
-      <div id="newsBox">${S.news.length ? feedHTML(list, f) : newsState(6)}</div>` + foot();
+    V.innerHTML = `<div id="heroBox">${hasTmdb() ? '<div class="hero sk"></div>' : newsHero()}</div><div id="stripBox"></div>
+      <div id="newsBox" class="feed">${S.news.length ? feedHTML(list, f) : newsState(6)}</div>` + foot();
     // Primero se traducen las destacadas, después la lista
     translateList([...heroNews, ...list.slice(0, 40)]);
-    paintForYou();
     paintTrailers();
     loadYtTrailers(false).then(() => { if (rid === S.rid) paintTrailers(); }).catch(e => DIAG.add('tráilers', e.message));
     if (!hasTmdb()) return startHero();

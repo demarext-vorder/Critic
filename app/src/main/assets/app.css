@@ -328,3 +328,4 @@ body.has-mini main{padding-bottom:84px}
 .post-vid::after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,#0000 60%,#0009)}
 .post-vid .trc-play{width:58px;height:58px}
 .post-vid .trc-play svg{width:22px;height:22px}
+.feed{margin-top:14px}

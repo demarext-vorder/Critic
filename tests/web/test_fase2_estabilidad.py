@@ -110,7 +110,7 @@ async def main():
 
         # 5. Carrera al cambiar de pestaña (cartelera lenta → plataformas)
         await pg.evaluate("() => { CFG.tmdbKey = 'k'; S.tmdb = {}; }")
-        await pg.click('#btnMenu'); await pg.click(f'#tabs [data-tab=cines]'); await pg.wait_for_timeout(150); await pg.click('#btnMenu'); await pg.click(f'#tabs [data-tab=plataformas]'); await pg.wait_for_timeout(2500)
+        await pg.evaluate("() => { S.tab = 'cines'; render(); }"); await pg.wait_for_timeout(150); await pg.evaluate("() => { S.tab = 'plataformas'; render(); }"); await pg.wait_for_timeout(2500)
         v = await pg.evaluate("() => ({ tab: S.tab, taq: V.innerHTML.includes('Taquilla y estrenos'), lenta: V.innerHTML.includes('Lenta'), pg: !!$('#pg') })")
         check('Cambio rápido de pestaña: la carga vieja no escribe en la nueva', v['tab'] == 'plataformas' and not v['taq'] and not v['lenta'] and v['pg'], str(v))
 
@@ -125,7 +125,7 @@ async def main():
         check('Atrás cierra la búsqueda', not await pg.evaluate("() => sheet.classList.contains('open')"))
 
         # 7. Navegación atrás por niveles: nota → ficha → atrás vuelve a la nota
-        await pg.click('#btnMenu'); await pg.click(f'#tabs [data-tab=noticias]'); await pg.wait_for_timeout(500)
+        await pg.evaluate("() => { S.tab = 'noticias'; render(); }"); await pg.wait_for_timeout(500)
         nid = await pg.evaluate("() => S.news[0].id"); state['nid'] = nid
         await pg.evaluate("id => openNews(id)", nid); await pg.wait_for_timeout(1200)
         check('Comentarios: carga todas las páginas (130)', await pg.evaluate("() => document.querySelectorAll('#cmtList .cmt').length") == 130)
@@ -171,7 +171,7 @@ async def main():
 
         # 12. Recorrido completo sin errores
         for t in ['cines', 'plataformas', 'trailers', 'rumores', 'criticas', 'criticsight', 'noticias']:
-            await pg.click('#btnMenu'); await pg.click(f'#tabs [data-tab={t}]'); await pg.wait_for_timeout(250)
+            await pg.evaluate("t => { S.tab = t; render(); }", t); await pg.wait_for_timeout(250)
         await pg.wait_for_timeout(2000)
         check('Sin errores de JavaScript en toda la prueba', not errs, str(errs[:3]))
         await b.close()

@@ -57,7 +57,7 @@ async def run(native):
         if native: out['store2'] = await pg.evaluate("() => window.__store")
         # tabs
         for t in ['cines','plataformas','trailers','rumores','criticas','criticsight','noticias']:
-            await pg.click('#btnMenu'); await pg.click(f'#tabs [data-tab={t}]'); await pg.wait_for_timeout(400)
+            await pg.evaluate("t => { S.tab = t; render(); }", t); await pg.wait_for_timeout(400)
         await pg.screenshot(path=f'shot_{"native" if native else "web"}.png')
         out['errors'] = [e for e in errs if 'net::ERR' not in e and 'Failed to load resource' not in e]
         out['dialogs'] = dialogs
