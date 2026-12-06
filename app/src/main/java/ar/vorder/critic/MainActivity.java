@@ -4,16 +4,16 @@ import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
+import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.net.Uri;
-import android.os.Build;
 import android.os.Bundle;
-import android.provider.Settings;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
-import android.webkit.JavascriptInterface;
+import android.webkit.CookieManager;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -22,47 +22,40 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 
-import androidx.core.content.FileProvider;
 import androidx.webkit.WebViewAssetLoader;
 
-import java.io.File;
-import java.io.FileOutputStream;
-
-import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
-import java.io.InputStream;
-import java.net.HttpURLConnection;
-import java.net.URL;
-import java.nio.charset.Charset;
-import java.nio.charset.StandardCharsets;
-import java.util.HashMap;
-import java.util.Locale;
-import java.util.Map;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
-
+/**
+ * Pantalla única de Critic: aloja la WebView con la interfaz (assets locales servidos en
+ * https://appassets.androidplatform.net), el proxy seguro y el puente nativo.
+ */
 public class MainActivity extends Activity {
-    private static final String HOST = "appassets.androidplatform.net";
-    private static final String UA = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
+    private static final String HOST = NativeBridge.HOST;
+    private static final String HOME = "https://" + HOST + "/assets/index.html";
+    private static final int BG = Color.parseColor("#0a0a0b");
 
     private WebView web;
     private FrameLayout root;
     private View fullView;
     private WebChromeClient.CustomViewCallback fullCallback;
+    private NativeBridge bridge;
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         Window w = getWindow();
-        w.setStatusBarColor(Color.parseColor("#0a0a0b"));
-        w.setNavigationBarColor(Color.parseColor("#0a0a0b"));
+        w.setStatusBarColor(BG);
+        w.setNavigationBarColor(BG);
 
         root = new FrameLayout(this);
-        root.setBackgroundColor(Color.parseColor("#0a0a0b"));
-        web = new WebView(this);
-        web.setBackgroundColor(Color.parseColor("#0a0a0b"));
-        root.addView(web, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        root.setBackgroundColor(BG);
         setContentView(root);
+        createWebView(state);
+    }
+
+    private void createWebView(Bundle state) {
+        web = new WebView(this);
+        web.setBackgroundColor(BG);
+        root.addView(web, 0, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
@@ -72,10 +65,19 @@ public class MainActivity extends Activity {
         s.setAllowContentAccess(false);
         s.setLoadWithOverviewMode(true);
         s.setUseWideViewPort(true);
+        s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        s.setSafeBrowsingEnabled(true);
+        s.setGeolocationEnabled(false);
+        s.setSupportMultipleWindows(false);
+        s.setJavaScriptCanOpenWindowsAutomatically(false);
 
-        android.webkit.CookieManager.getInstance().setAcceptCookie(true);
-        android.webkit.CookieManager.getInstance().setAcceptThirdPartyCookies(web, true);
-        web.addJavascriptInterface(new Updater(), "CriticNative");
+        CookieManager cm = CookieManager.getInstance();
+        cm.setAcceptCookie(true);                      // sesión de GitHub/utterances (primera parte)
+        cm.setAcceptThirdPartyCookies(web, false);     // sin cookies de terceros
+
+        bridge = new NativeBridge(this, web);
+        bridge.attach();
+        bridge.updater().cleanup();
 
         final WebViewAssetLoader loader = new WebViewAssetLoader.Builder()
                 .setDomain(HOST)
@@ -86,19 +88,40 @@ public class MainActivity extends Activity {
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest req) {
                 Uri u = req.getUrl();
-                if (HOST.equals(u.getHost()) && "/proxy".equals(u.getPath())) {
-                    return proxy(u.getQueryParameter("u"));
+                if (HOST.equals(u.getHost())) {
+                    if ("/proxy".equals(u.getPath())) return SafeProxy.handle(req, NativeBridge.ORIGIN);
+                    WebResourceResponse r = loader.shouldInterceptRequest(u);
+                    return r != null ? r : SafeProxy.error(404, "No encontrado", new java.util.HashMap<>());
                 }
-                return loader.shouldInterceptRequest(u);
+                return null;
             }
 
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
                 Uri u = req.getUrl();
-                if (HOST.equals(u.getHost())) return false;
-                if (!req.isForMainFrame()) return false;
-                if (isLoginHost(u.getHost())) return false; // inicio de sesión de GitHub para comentar, dentro de la app
-                openExternal(u);
+                String scheme = u.getScheme() == null ? "" : u.getScheme();
+                boolean isWeb = scheme.equals("https") || scheme.equals("http");
+                if (scheme.equals("https") && HOST.equals(u.getHost())) return false;
+                if (!req.isForMainFrame()) return !isWeb;               // iframes: solo http(s)
+                if (scheme.equals("https") && isLoginHost(u.getHost())) return false; // login de GitHub para comentar
+                if (isWeb) openExternal(u);                             // el resto, en el navegador
+                return true;                                            // intent:, file:, javascript:… bloqueados
+            }
+
+            @Override
+            public void onPageStarted(WebView view, String url, Bitmap favicon) {
+                bridge.onPageStarted(url);
+            }
+
+            @Override
+            public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                // El proceso de la WebView murió (memoria baja): se recrea en lugar de cerrar la app.
+                if (view != web) return true;
+                root.removeView(web);
+                bridge.shutdown();
+                web.destroy();
+                web = null;
+                createWebView(null);
                 return true;
             }
         });
@@ -121,160 +144,8 @@ public class MainActivity extends Activity {
             public void onHideCustomView() { exitFullscreen(); }
         });
 
-        if (state != null) web.restoreState(state);
-        else web.loadUrl("https://" + HOST + "/assets/index.html");
-    }
-
-    /** Actualizador: baja el APK nuevo desde GitHub Releases y abre el instalador de Android. */
-    private class Updater {
-        private volatile boolean downloading = false;
-
-        @JavascriptInterface
-        public int versionCode() {
-            try {
-                return getPackageManager().getPackageInfo(getPackageName(), 0).versionCode;
-            } catch (Exception e) { return 0; }
-        }
-
-        @JavascriptInterface
-        public void share(final String text) {
-            runOnUiThread(() -> {
-                try {
-                    Intent i = new Intent(Intent.ACTION_SEND);
-                    i.setType("text/plain");
-                    i.putExtra(Intent.EXTRA_TEXT, text);
-                    startActivity(Intent.createChooser(i, "Compartir nota"));
-                } catch (Exception ignored) { }
-            });
-        }
-
-        /** Pedido HTTP para los comentarios (GitHub y utterances), sin las limitaciones CORS del navegador. */
-        @JavascriptInterface
-        public void req(final int id, final String method, final String url, final String headersJson, final String body) {
-            new Thread(() -> {
-                int status = 0; String text;
-                HttpURLConnection c = null;
-                try {
-                    String host = Uri.parse(url).getHost();
-                    if (!"https".equals(Uri.parse(url).getScheme()) || !("api.github.com".equals(host) || "api.utteranc.es".equals(host)))
-                        throw new Exception("Destino no permitido");
-                    c = (HttpURLConnection) new URL(url).openConnection();
-                    c.setRequestMethod(method);
-                    c.setConnectTimeout(15000);
-                    c.setReadTimeout(20000);
-                    c.setRequestProperty("User-Agent", "Critic-Android");
-                    if (headersJson != null) {
-                        org.json.JSONObject h = new org.json.JSONObject(headersJson);
-                        java.util.Iterator<String> it = h.keys();
-                        while (it.hasNext()) { String k = it.next(); c.setRequestProperty(k, h.getString(k)); }
-                    }
-                    if (body != null) {
-                        c.setDoOutput(true);
-                        byte[] b = body.getBytes(StandardCharsets.UTF_8);
-                        c.getOutputStream().write(b);
-                        c.getOutputStream().close();
-                    }
-                    status = c.getResponseCode();
-                    InputStream in = status >= 400 ? c.getErrorStream() : c.getInputStream();
-                    text = in == null ? "" : new String(readAll(in), StandardCharsets.UTF_8);
-                } catch (Exception e) {
-                    text = String.valueOf(e.getMessage());
-                } finally {
-                    if (c != null) c.disconnect();
-                }
-                js("window.CriticNet&&CriticNet.cb(" + id + "," + status + "," + org.json.JSONObject.quote(text) + ")");
-            }).start();
-        }
-
-        /** Mantiene la pantalla encendida mientras se reproduce un video. */
-        @JavascriptInterface
-        public void keepScreenOn(final boolean on) {
-            runOnUiThread(() -> {
-                if (on) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-                else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-            });
-        }
-
-        @JavascriptInterface
-        public void clearHistory() {
-            runOnUiThread(() -> { if (web != null) web.clearHistory(); });
-        }
-
-        @JavascriptInterface
-        public boolean canInstall() {
-            return Build.VERSION.SDK_INT < 26 || getPackageManager().canRequestPackageInstalls();
-        }
-
-        @JavascriptInterface
-        public void openInstallSettings() {
-            try {
-                startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName())));
-            } catch (Exception e) {
-                try { startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName()))); } catch (Exception ignored) { }
-            }
-        }
-
-        @JavascriptInterface
-        public void download(final String url) {
-            if (downloading || url == null || !url.startsWith("https://")) return;
-            downloading = true;
-            new Thread(() -> {
-                HttpURLConnection c = null;
-                try {
-                    File dir = new File(getCacheDir(), "updates");
-                    dir.mkdirs();
-                    File out = new File(dir, "update.apk");
-                    if (out.exists()) out.delete();
-                    c = (HttpURLConnection) new URL(url).openConnection();
-                    c.setInstanceFollowRedirects(true);
-                    c.setConnectTimeout(15000);
-                    c.setReadTimeout(30000);
-                    c.setRequestProperty("User-Agent", UA);
-                    int code = c.getResponseCode();
-                    if (code != 200) throw new Exception("GitHub respondió " + code);
-                    long total = c.getContentLengthLong();
-                    InputStream in = c.getInputStream();
-                    FileOutputStream fo = new FileOutputStream(out);
-                    byte[] buf = new byte[32768];
-                    long done = 0; int n; int last = -1;
-                    while ((n = in.read(buf)) > 0) {
-                        fo.write(buf, 0, n);
-                        done += n;
-                        if (total > 0) {
-                            int pct = (int) (done * 100 / total);
-                            if (pct != last) { last = pct; js("window.CriticUpd&&CriticUpd.progress(" + pct + ")"); }
-                        }
-                    }
-                    fo.close(); in.close();
-                    if (total > 0 && done != total) throw new Exception("Descarga incompleta");
-                    js("window.CriticUpd&&CriticUpd.done()");
-                } catch (Exception e) {
-                    String m = String.valueOf(e.getMessage()).replace("\\", " ").replace("'", " ");
-                    js("window.CriticUpd&&CriticUpd.fail('" + m + "')");
-                } finally {
-                    if (c != null) c.disconnect();
-                    downloading = false;
-                }
-            }).start();
-        }
-
-        @JavascriptInterface
-        public boolean install() {
-            try {
-                File apk = new File(new File(getCacheDir(), "updates"), "update.apk");
-                if (!apk.exists()) return false;
-                Uri uri = FileProvider.getUriForFile(MainActivity.this, getPackageName() + ".updates", apk);
-                Intent i = new Intent(Intent.ACTION_VIEW);
-                i.setDataAndType(uri, "application/vnd.android.package-archive");
-                i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
-                startActivity(i);
-                return true;
-            } catch (Exception e) { return false; }
-        }
-    }
-
-    private void js(final String code) {
-        runOnUiThread(() -> { if (web != null) web.evaluateJavascript(code, null); });
+        if (state != null && web.restoreState(state) != null) return;
+        web.loadUrl(HOME);
     }
 
     private static boolean isLoginHost(String h) {
@@ -286,7 +157,7 @@ public class MainActivity extends Activity {
         if (fullView == null) return;
         root.removeView(fullView);
         fullView = null;
-        web.setVisibility(View.VISIBLE);
+        if (web != null) web.setVisibility(View.VISIBLE);
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
         setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
@@ -296,112 +167,39 @@ public class MainActivity extends Activity {
 
     private void openExternal(Uri u) {
         try {
-            startActivity(new Intent(Intent.ACTION_VIEW, u));
+            Intent i = new Intent(Intent.ACTION_VIEW, u);
+            i.addCategory(Intent.CATEGORY_BROWSABLE);
+            startActivity(i);
         } catch (ActivityNotFoundException ignored) { }
-    }
-
-    /** Proxy nativo: evita CORS para leer RSS, YouTube, TMDB y el traductor. */
-    private WebResourceResponse proxy(String target) {
-        Map<String, String> headers = new HashMap<>();
-        headers.put("Access-Control-Allow-Origin", "*");
-        headers.put("Cache-Control", "no-store");
-        if (target == null || !(target.startsWith("https://") || target.startsWith("http://"))) {
-            return error(400, "URL inválida", headers);
-        }
-        HttpURLConnection c = null;
-        try {
-            String url = target;
-            int code = 0;
-            for (int i = 0; i < 6; i++) {
-                c = (HttpURLConnection) new URL(url).openConnection();
-                c.setInstanceFollowRedirects(false);
-                c.setConnectTimeout(12000);
-                c.setReadTimeout(20000);
-                c.setRequestProperty("User-Agent", UA);
-                c.setRequestProperty("Accept", "application/rss+xml, application/xml, text/xml, application/json, text/html;q=0.9, */*;q=0.8");
-                c.setRequestProperty("Accept-Language", "es-419,es;q=0.9,en;q=0.8");
-                code = c.getResponseCode();
-                if (code >= 300 && code < 400) {
-                    String loc = c.getHeaderField("Location");
-                    c.disconnect();
-                    if (loc == null) break;
-                    url = new URL(new URL(url), loc).toString();
-                    continue;
-                }
-                break;
-            }
-            if (code >= 300 && code < 400) return error(502, "Demasiadas redirecciones", headers);
-            InputStream in = code >= 400 ? c.getErrorStream() : c.getInputStream();
-            byte[] body = in == null ? new byte[0] : readAll(in);
-            String ct = c.getContentType();
-            String mime = "application/octet-stream";
-            String charset = null;
-            if (ct != null) {
-                String[] parts = ct.split(";");
-                mime = parts[0].trim().toLowerCase(Locale.ROOT);
-                for (String p : parts) {
-                    p = p.trim();
-                    if (p.toLowerCase(Locale.ROOT).startsWith("charset=")) charset = p.substring(8).replace("\"", "").trim();
-                }
-            }
-            boolean text = mime.startsWith("text/") || mime.contains("xml") || mime.contains("json") || mime.contains("javascript");
-            if (text) {
-                if (charset == null) charset = sniffCharset(body);
-                Charset cs;
-                try { cs = Charset.forName(charset); } catch (Exception e) { cs = StandardCharsets.UTF_8; }
-                if (!cs.equals(StandardCharsets.UTF_8)) {
-                    body = new String(body, cs).getBytes(StandardCharsets.UTF_8);
-                }
-                headers.put("Content-Type", mime + "; charset=utf-8");
-            }
-            int status = (code >= 100 && code < 300) || (code >= 400 && code < 600) ? code : 502;
-            return new WebResourceResponse(mime, text ? "utf-8" : null, status, status < 400 ? "OK" : "Error", headers, new ByteArrayInputStream(body));
-        } catch (Exception e) {
-            return error(502, String.valueOf(e.getMessage()), headers);
-        } finally {
-            if (c != null) c.disconnect();
-        }
-    }
-
-    private static String sniffCharset(byte[] body) {
-        String head = new String(body, 0, Math.min(body.length, 400), StandardCharsets.ISO_8859_1);
-        Matcher m = Pattern.compile("encoding=[\"']([A-Za-z0-9_\\-]+)[\"']").matcher(head);
-        if (m.find()) return m.group(1);
-        m = Pattern.compile("charset=[\"']?([A-Za-z0-9_\\-]+)").matcher(head);
-        if (m.find()) return m.group(1);
-        return "UTF-8";
-    }
-
-    private static WebResourceResponse error(int code, String msg, Map<String, String> headers) {
-        return new WebResourceResponse("text/plain", "utf-8", code, "Error", headers,
-                new ByteArrayInputStream(msg.getBytes(StandardCharsets.UTF_8)));
-    }
-
-    private static byte[] readAll(InputStream in) throws java.io.IOException {
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        byte[] buf = new byte[16384];
-        int n;
-        while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
-        in.close();
-        return out.toByteArray();
     }
 
     @Override
     protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
-        web.saveState(out);
+        if (web != null) web.saveState(out);
     }
 
     @Override
     public void onBackPressed() {
         if (fullView != null) { exitFullscreen(); return; }
-        if (web.canGoBack()) { web.goBack(); return; }
+        if (web != null && web.canGoBack()) { web.goBack(); return; }
         super.onBackPressed();
     }
 
     @Override
-    protected void onPause() { super.onPause(); web.onPause(); }
+    protected void onPause() { super.onPause(); if (web != null) web.onPause(); }
 
     @Override
-    protected void onResume() { super.onResume(); web.onResume(); }
+    protected void onResume() { super.onResume(); if (web != null) web.onResume(); }
+
+    @Override
+    protected void onDestroy() {
+        if (bridge != null) bridge.shutdown();
+        if (web != null) {
+            root.removeView(web);
+            web.destroy();
+            web = null;
+        }
+        super.onDestroy();
+    }
 }
