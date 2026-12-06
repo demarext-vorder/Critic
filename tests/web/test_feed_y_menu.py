@@ -2,6 +2,8 @@ import os
 import asyncio, json, time
 from playwright.async_api import async_playwright
 import test_fase2_estabilidad as F
+CS = [{'vid': f'csv{i:08d}', 'title': f'Crítica CriticSight {i}', 'link': f'https://www.youtube.com/watch?v=csv{i:08d}', 'date': int(time.time()*1000) - i*7200e3, 'src': 'CriticSight Oficial', 'srcId': 'yt-cs', 'summary': 'reseña', 'id': f'cs{i}'} for i in range(3)]
+SC = [{'vid': f'scv{i:08d}', 'title': f'Video SensaCine {i}', 'link': f'https://www.youtube.com/watch?v=scv{i:08d}', 'date': int(time.time()*1000) - i*7200e3, 'src': 'SensaCine', 'srcId': 'yt-sc', 'summary': 'video', 'id': f'sc{i}'} for i in range(3)]
 TR = [{'vid': f'vid{i:08d}', 'title': f'Tráiler {i} | Tráiler Oficial', 'ch': 'Warner Bros.' if i % 2 else 'Netflix', 'date': int(time.time()*1000) - i*3600e3, 'type': 'peli' if i % 3 else 'serie', 'desc': ''} for i in range(6)]
 async def main():
     async with async_playwright() as p:
@@ -14,12 +16,19 @@ async def main():
         pg.on('pageerror', lambda e: errs.append(str(e)))
         await pg.goto('http://127.0.0.1:8765/index.html')
         await pg.evaluate("tr => { localStorage.clear(); localStorage.setItem('critic.ytTr2', JSON.stringify(tr)); localStorage.setItem('critic.ytTrAt2', String(Date.now())); }", TR)
+        await pg.evaluate("([cs, sc]) => { const n = String(Date.now()); localStorage.setItem('critic.cs', JSON.stringify(cs)); localStorage.setItem('critic.csAt', n); localStorage.setItem('critic.sc', JSON.stringify(sc)); localStorage.setItem('critic.scAt', n); }", [CS, SC])
         await pg.reload(); await pg.wait_for_timeout(3000)
         ok = lambda n, c, i='': print('✅' if c else '❌', n, i)
         ok('Sin fila de pestañas visible', await pg.evaluate("() => $('#tabs').hidden && !document.querySelector('.tabs')"))
         ok('Sin sección "Últimos tráilers"', 'ÚLTIMOS TRÁILERS' not in (await pg.evaluate("() => V.innerText")).upper())
-        seq = await pg.evaluate("() => [...$('#newsBox').children].map(c => c.classList.contains('post-tr') ? 'T' : 'N').join('')")
-        ok('Tráilers intercalados cada 3 notas', seq.startswith('NNNT'), seq)
+        seq = await pg.evaluate("() => [...$('#newsBox').children].map(c => c.classList.contains('post-tr') ? ({tr:'T',cs:'C',sc:'S'})[[...c.classList].find(x => /^post-(tr|cs|sc)$/.test(x) && x !== 'post-tr') ? [...c.classList].find(x => /^post-(cs|sc)$/.test(x)).slice(5) : 'tr'] : 'N').join('')")
+        ok('Feed: nota + video rotando tráiler → CriticSight → SensaCine', seq.startswith('NTNCNS'), seq)
+        await pg.click('.post-cs .post-main'); await pg.wait_for_timeout(400)
+        ok('Video de CriticSight abre el reproductor', await pg.evaluate("() => MP.state === 'full' && $('#mpInfo').textContent.includes('CriticSight')"))
+        await pg.evaluate("() => mpClose()"); await pg.wait_for_timeout(400)
+        await pg.click('.post-sc .post-main'); await pg.wait_for_timeout(400)
+        ok('Video de SensaCine abre el reproductor', await pg.evaluate("() => MP.state === 'full' && $('#mpInfo').textContent.includes('SensaCine')"))
+        await pg.evaluate("() => mpClose()"); await pg.wait_for_timeout(400)
         await pg.evaluate("() => document.querySelector('.post-tr').scrollIntoView({block:'center'})"); await pg.wait_for_timeout(500)
         await pg.screenshot(path='ui_feed.png')
         await pg.evaluate('() => window.scrollTo(0,0)'); await pg.screenshot(path='ui_top.png')

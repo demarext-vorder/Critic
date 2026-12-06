@@ -3,6 +3,7 @@
 ## [Sin publicar] — Critic 2.0 (rama `develop/critic-2.0`)
 
 ### Diseño
+- Feed con videos: después de cada nota va un video, rotando tráiler → CriticSight → SensaCine (cada tipo aparece cada 3 notas).
 - Feed más limpio: sin "Para vos", sin el título "Últimas noticias" y sin filtros por medio; el menú queda con Noticias y CriticSight.
 - Las secciones pasan a un menú en la barra superior: la destacada queda más arriba.
 - Se quitó la fila "Últimos tráilers": los tráilers aparecen dentro del feed, uno cada 3 notas, con el video grande (estilo X).

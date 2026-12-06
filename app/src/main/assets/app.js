@@ -16,7 +16,7 @@ const DIAG = {
   }
 };
 // Cachés que se pueden achicar si el almacenamiento se llena (de menos a más importante)
-const PRUNABLE = ['tr', 'trailers', 'ytTr2', 'cs', 'news'];
+const PRUNABLE = ['tr', 'trailers', 'ytTr2', 'sc', 'cs', 'news'];
 const LS = {
   get(k, d) { try { const v = localStorage.getItem('critic.' + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
   set(k, v) {
@@ -66,6 +66,7 @@ const FEEDS = [
   { id: 'ebert', name: 'RogerEbert.com', url: 'https://www.rogerebert.com/feed', lang: 'en', reviews: true }
 ];
 const CRITICSIGHT = { name: 'CriticSight Oficial', id: 'UCxnQRFoNbzvbYbnnweyn1tA' };
+const SENSACINE_YT = { name: 'SensaCine', h: '@SensaCine' };   // canal de crítica de SensaCine (Alejandro G. Calvo)
 
 const RX = {
   tv: /\b(temporada|season \d|episodio|episode|series? de tv|tv series|showrunner|miniserie|reality show)\b/i,
@@ -188,6 +189,7 @@ const S = {
   tab: 'noticias',
   news: LS.get('news', []), newsAt: LS.get('newsAt', 0), feedStatus: LS.get('feedStatus', {}),
   cs: LS.get('cs', []), csAt: LS.get('csAt', 0),
+  sc: LS.get('sc', []), scAt: LS.get('scAt', 0),
   tmdb: {}, trailers: LS.get('trailers', []), trailersAt: LS.get('trailersAt', 0),
   filter: { news: 'all', prov: null, trailer: 'all', cines: 'now' },
   loading: false
@@ -361,6 +363,12 @@ async function loadCS(force) {
   const list = await ytFeed(CRITICSIGHT.id, CRITICSIGHT.name);
   if (list.length) { S.cs = list; S.csAt = Date.now(); LS.set('cs', list); LS.set('csAt', S.csAt); }
 }
+async function loadSC(force) {
+  if (!force && S.sc.length && Date.now() - S.scAt < 20 * 60e3) return;
+  const id = await resolveChannel(SENSACINE_YT.h);
+  const list = await ytFeed(id, SENSACINE_YT.name);
+  if (list.length) { S.sc = list; S.scAt = Date.now(); LS.set('sc', list); LS.set('scAt', S.scAt); }
+}
 async function extraChannelVideos() {
   if (!CFG.channels.length) return [];
   const lists = await pool(CFG.channels, 3, async h => { const id = await resolveChannel(h); return ytFeed(id, h); });
@@ -410,10 +418,21 @@ async function loadYtTrailers(force) {
 function cleanTrailerTitle(t) {
   return t.replace(/\s*[|│]\s*(netflix|prime video|disney\+?|hbo max|max)\b.*$/i, '').replace(/\s{2,}/g, ' ').trim();
 }
-// Tráiler como publicación del feed (estilo X: canal arriba, título, video grande)
+// Cualquier video (tráiler, CriticSight o SensaCine) con el formato que usa el reproductor
+function asVideo(v, kind) {
+  if (kind === 'tr') return { ...v, kind, label: 'Tráiler · ' + TT_LABEL[v.type] };
+  return { vid: v.vid, title: v.title, desc: v.summary || '', date: v.date, ch: v.src, type: null, kind, label: kind === 'cs' ? 'Video · Crítica' : 'Video · SensaCine' };
+}
+function findVideo(vid) {
+  const t = S.ytTr.find(x => x.vid === vid); if (t) return asVideo(t, 'tr');
+  const c = S.cs.find(x => x.vid === vid); if (c) return asVideo(c, 'cs');
+  const s = S.sc.find(x => x.vid === vid); if (s) return asVideo(s, 'sc');
+  return null;
+}
+// Video como publicación del feed (estilo X: canal arriba, título, video grande)
 function trPost(v) {
-  return `<article class="post post-tr">
-    <header class="post-h"><span class="av av-yt"><svg viewBox="0 0 24 24"><path d="M7 4.5l13 7.5-13 7.5z"/></svg></span><div><b>${esc(v.ch)}</b><small>${ago(v.date)} <span class="badge">Tráiler · ${TT_LABEL[v.type]}</span></small></div></header>
+  return `<article class="post post-tr post-${v.kind}">
+    <header class="post-h"><span class="av av-yt"><svg viewBox="0 0 24 24"><path d="M7 4.5l13 7.5-13 7.5z"/></svg></span><div><b>${esc(v.ch)}</b><small>${ago(v.date)} <span class="badge">${esc(v.label)}</span></small></div></header>
     <button class="post-main" data-ytr="${esc(v.vid)}" aria-label="Ver tráiler: ${esc(cleanTrailerTitle(v.title))}">
       <div class="post-txt"><h3>${esc(cleanTrailerTitle(v.title))}</h3></div>
       <div class="post-vid"><img loading="lazy" src="https://i.ytimg.com/vi/${esc(v.vid)}/hqdefault.jpg" alt="">
@@ -421,22 +440,30 @@ function trPost(v) {
     </button>
   </article>`;
 }
-// Feed de noticias con un tráiler cada 3 notas (solo con "Todas"; filtrando por medio se ven solo notas)
-const TR_EVERY = 3;
+// Feed: después de cada nota va un video, rotando tráiler → CriticSight → SensaCine.
+// Así cada tipo aparece cada 3 notas. Si a un tipo se le acaban los videos, se salta.
 function feedHTML(list, f = 'all') {
   if (!list.length) return newsList(list);
-  const trs = f === 'all' ? S.ytTr : [];
-  let out = '', t = 0;
-  list.slice(0, 80).forEach((n, i) => {
+  const src = f === 'all' ? [S.ytTr.map(v => asVideo(v, 'tr')), S.cs.filter(v => v.vid).map(v => asVideo(v, 'cs')), S.sc.filter(v => v.vid).map(v => asVideo(v, 'sc'))] : [[], [], []];
+  const pos = [0, 0, 0];
+  let turn = 0, out = '';
+  list.slice(0, 80).forEach(n => {
     out += postCard(n);
-    if ((i + 1) % TR_EVERY === 0 && t < trs.length) out += trPost(trs[t++]);
+    for (let k = 0; k < 3; k++) {                 // próximo tipo con videos disponibles
+      const q = (turn + k) % 3;
+      if (pos[q] < src[q].length) { out += trPost(src[q][pos[q]++]); turn = q + 1; break; }
+    }
   });
   return out;
 }
-// Cuando llegan los tráilers, se intercalan en el feed (si todavía no estaban)
+// Cuando llegan videos nuevos (tráilers, CriticSight o SensaCine) se rearma el feed
+let feedSig = '';
 function paintTrailers() {
   const box = $('#newsBox');
-  if (!box || S.tab !== 'noticias' || S.filter.news !== 'all' || !S.ytTr.length || box.querySelector('.post-tr') || !S.news.length) return;
+  if (!box || S.tab !== 'noticias' || !S.news.length) return;
+  const sig = [S.ytTr.length, S.cs.length, S.sc.length].join('/');
+  if (sig === feedSig && box.querySelector('.post-tr')) return;
+  feedSig = sig;
   box.innerHTML = feedHTML(S.feedList || [], 'all');
 }
 // Subtítulos: apagados si el video está en español; prendidos si está en versión original (inglés, etc.)
@@ -455,14 +482,14 @@ function mpEl() {
   return m;
 }
 function openTrailer(vid) {
-  const v = S.ytTr.find(x => x.vid === vid); if (!v) return;
+  const v = findVideo(vid); if (!v) return;
   const cc = trailerNeedsCC(v);
   const src = `https://www.youtube.com/embed/${encodeURIComponent(vid)}?autoplay=1&playsinline=1&rel=0&modestbranding=1&hl=es-419&cc_lang_pref=es-419&cc_load_policy=${cc ? 1 : 0}&iv_load_policy=3&enablejsapi=1&fs=0&origin=${encodeURIComponent(location.origin)}`;
   const desc = (v.desc || '').trim();
   const title = cleanTrailerTitle(v.title);
   const m = mpEl();
   m.innerHTML = `
-    <div class="mp-head"><div class="meta"><span class="src">${esc(v.ch)}</span><span>${ago(v.date)}</span><span class="badge">${TT_LABEL[v.type]}</span></div>
+    <div class="mp-head"><div class="meta"><span class="src">${esc(v.ch)}</span><span>${ago(v.date)}</span><span class="badge">${esc(v.label)}</span></div>
       <h1>${esc(title)}</h1>${desc ? `<div class="tr-desc" id="trDesc">${esc(desc)}</div>` : ''}</div>
     <div class="mp-player" id="trPlayer">
       <iframe id="trFrame" src="${src}" allow="autoplay; encrypted-media; picture-in-picture" referrerpolicy="strict-origin-when-cross-origin"></iframe>
@@ -744,8 +771,11 @@ const views = {
       <div id="newsBox" class="feed">${S.news.length ? feedHTML(list, f) : newsState(6)}</div>` + foot();
     // Primero se traducen las destacadas, después la lista
     translateList([...heroNews, ...list.slice(0, 40)]);
-    paintTrailers();
-    loadYtTrailers(false).then(() => { if (rid === S.rid) paintTrailers(); }).catch(e => DIAG.add('tráilers', e.message));
+    feedSig = [S.ytTr.length, S.cs.length, S.sc.length].join('/');
+    const repaint = () => { if (rid === S.rid) paintTrailers(); };
+    loadYtTrailers(false).then(repaint).catch(e => DIAG.add('tráilers', e.message));
+    loadCS(false).then(repaint).catch(e => DIAG.add('CriticSight', e.message));
+    loadSC(false).then(repaint).catch(e => DIAG.add('SensaCine (YouTube)', e.message));
     if (!hasTmdb()) return startHero();
     const [np, up] = await Promise.all([nowPlaying().catch(e => (DIAG.add('TMDB', e.message), [])), upcoming().catch(() => [])]);
     if (rid !== S.rid || !$('#heroBox')) return;
@@ -1217,7 +1247,7 @@ function openSettings(replay = false) {
   };
   if ($('#chkUpd')) $('#chkUpd').onclick = () => { CriticUpd.dismissed = false; CriticUpd.check(true); };
   if ($('#clearDiag')) $('#clearDiag').onclick = () => { DIAG.list = []; LS.del('diag'); back(); };
-  $('#clearCache').onclick = () => { ['news', 'newsAt', 'cs', 'csAt', 'trailers', 'trailersAt', 'tr', 'chmap', 'feedStatus'].forEach(LS.del); location.reload(); };
+  $('#clearCache').onclick = () => { ['news', 'newsAt', 'cs', 'csAt', 'sc', 'scAt', 'trailers', 'trailersAt', 'tr', 'chmap', 'feedStatus'].forEach(LS.del); location.reload(); };
 }
 
 /* ---------- Eventos ---------- */
@@ -1278,6 +1308,7 @@ function refresh(force) {
       await Promise.all([
         news,
         force ? loadCS(true).catch(tag('CriticSight')) : null,
+        force ? loadSC(true).catch(tag('SensaCine (YouTube)')) : null,
         force ? loadYtTrailers(true).catch(tag('Últimos tráilers')) : null,
         force && hasTmdb() ? (S.tmdb = {}, loadTrailers(true).catch(tag('Tráilers TMDB'))) : null
       ]);
