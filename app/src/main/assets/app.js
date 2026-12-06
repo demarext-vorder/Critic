@@ -351,28 +351,118 @@ function trailerNeedsCC(v) {
   if (/doblad|doblaje|espa[ñn]ol latino|en espa[ñn]ol/i.test(t)) return false;
   return /\b(VO|V\.O\.|VOSE)\b|versi[oó]n original|ingl[eé]s|english|\(en\)/i.test(t);
 }
+/* ---------- Reproductor de tráilers con minirreproductor (estilo YouTube) ----------
+   Un solo panel #mp que cambia entre "full" (pantalla completa de la app) y "mini" (barra abajo).
+   El iframe nunca se mueve en el DOM, así el video sigue sin cortarse al minimizar o maximizar. */
+const MP = { state: null, vid: null };
+function mpEl() {
+  let m = $('#mp');
+  if (!m) { m = document.createElement('div'); m.id = 'mp'; document.body.appendChild(m); }
+  return m;
+}
 function openTrailer(vid) {
   const v = S.ytTr.find(x => x.vid === vid); if (!v) return;
   const cc = trailerNeedsCC(v);
   const src = `https://www.youtube.com/embed/${encodeURIComponent(vid)}?autoplay=1&playsinline=1&rel=0&modestbranding=1&hl=es-419&cc_lang_pref=es-419&cc_load_policy=${cc ? 1 : 0}&iv_load_policy=3&enablejsapi=1&fs=0&origin=${encodeURIComponent(location.origin)}`;
   const desc = (v.desc || '').trim();
-  openSheet(`<div class="tr-view">
-    <div class="tr-head"><div class="meta"><span class="src">${esc(v.ch)}</span><span>${ago(v.date)}</span><span class="badge">${TT_LABEL[v.type]}</span></div>
-    <h1>${esc(cleanTrailerTitle(v.title))}</h1>
-    ${desc ? `<div class="tr-desc" id="trDesc">${esc(desc)}</div>` : ''}</div>
-    <div class="tr-player" id="trPlayer">
+  const title = cleanTrailerTitle(v.title);
+  const m = mpEl();
+  m.innerHTML = `
+    <div class="mp-head"><div class="meta"><span class="src">${esc(v.ch)}</span><span>${ago(v.date)}</span><span class="badge">${TT_LABEL[v.type]}</span></div>
+      <h1>${esc(title)}</h1>${desc ? `<div class="tr-desc" id="trDesc">${esc(desc)}</div>` : ''}</div>
+    <div class="mp-player" id="trPlayer">
       <iframe id="trFrame" src="${src}" allow="autoplay; encrypted-media; picture-in-picture" referrerpolicy="strict-origin-when-cross-origin"></iframe>
       <div class="tr-touch" id="trTouch"></div><div class="tr-fb" id="trFb"></div>
     </div>
-    <div class="tr-ctrl"><button class="cc-btn ${cc ? 'on' : ''}" id="ccBtn"><b>CC</b><span>Subtítulos ${cc ? 'sí' : 'no'}</span></button>
-      <a class="read-link" style="margin:0" href="https://www.youtube.com/watch?v=${esc(vid)}">Ver en YouTube <svg viewBox="0 0 24 24"><path d="M7 17L17 7M9 7h8v8"/></svg></a></div></div>`, true, false);
-  PLAYER.cc = cc; PLAYER.playing = true;
-  setKeepOn(true);
+    <div class="mp-mini-info" id="mpInfo"><b>${esc(title)}</b><span>${esc(v.ch)}</span></div>
+    <button class="mp-btn" id="mpPlay" aria-label="Pausa"></button>
+    <button class="mp-btn" id="mpClose" aria-label="Cerrar"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    <div class="tr-ctrl mp-ctrl"><button class="cc-btn ${cc ? 'on' : ''}" id="ccBtn"><b>CC</b><span>Subtítulos ${cc ? 'sí' : 'no'}</span></button>
+      <a class="read-link" style="margin:0" href="https://www.youtube.com/watch?v=${esc(vid)}">Ver en YouTube <svg viewBox="0 0 24 24"><path d="M7 17L17 7M9 7h8v8"/></svg></a></div>`;
+  MP.vid = vid; PLAYER.cc = cc; PLAYER.playing = true;
+  setKeepOn(true); mpPlayIcon();
   const f = $('#trFrame');
   f.addEventListener('load', () => { f.contentWindow.postMessage(JSON.stringify({ event: 'listening', id: 'trFrame', channel: 'widget' }), '*'); });
   $('#ccBtn').onclick = toggleCC;
+  $('#mpPlay').onclick = e => { e.stopPropagation(); mpToggle(); };
+  $('#mpClose').onclick = e => { e.stopPropagation(); mpClose(); };
   const d = $('#trDesc'); if (d) d.onclick = () => d.classList.toggle('open');
-  trGestures();
+  mpGestures();
+  mpMaximize();
+}
+function mpPlayIcon() {
+  const b = $('#mpPlay'); if (!b) return;
+  b.innerHTML = PLAYER.playing ? '<svg viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></svg>' : '<svg viewBox="0 0 24 24" class="fill"><path d="M7 4.5l13 7.5-13 7.5z"/></svg>';
+}
+function mpToggle() {
+  PLAYER.playing = !PLAYER.playing;
+  ytCmd(PLAYER.playing ? 'playVideo' : 'pauseVideo');
+  setKeepOn(PLAYER.playing); mpPlayIcon();
+  if (MP.state === 'full') trFeedback(PLAYER.playing ? '▶' : '❚❚');
+}
+function mpMaximize() {
+  const m = mpEl();
+  if (MP.state !== 'full') history.pushState({ mp: 1 }, '');
+  MP.state = 'full';
+  m.className = 'is-full'; m.style.transform = '';
+  document.body.classList.remove('has-mini');
+}
+// Se llama desde el gesto (el historial lo resuelve popstate)
+function mpMinimizeByGesture() { if (MP.state === 'full') history.back(); }
+function mpMinimize() {
+  const m = $('#mp'); if (!m) return;
+  MP.state = 'mini';
+  m.className = 'is-mini'; m.style.transform = '';
+  document.body.classList.add('has-mini');
+}
+function mpClose() {
+  const m = $('#mp'); if (!m) return;
+  ytCmd('pauseVideo'); setKeepOn(false);
+  const wasFull = MP.state === 'full';
+  m.className = 'is-gone'; MP.state = null;
+  document.body.classList.remove('has-mini');
+  setTimeout(() => { if (!MP.state) m.innerHTML = ''; }, 300);
+  if (wasFull) history.back();
+}
+function ytCmd(func) { const f = $('#trFrame'); if (f) f.contentWindow.postMessage(JSON.stringify({ event: 'command', func, args: [] }), '*'); }
+function trFeedback(icon) {
+  const fb = $('#trFb'); if (!fb) return;
+  fb.innerHTML = icon; fb.classList.remove('on'); void fb.offsetWidth; fb.classList.add('on');
+}
+function mpGestures() {
+  const m = $('#mp'), pad = $('#trTouch'), player = $('#trPlayer');
+  let y0 = 0, x0 = 0, dy = 0, dx = 0, active = false, from = null;
+  const start = (e, who) => { const t = e.touches[0]; y0 = t.clientY; x0 = t.clientX; dy = dx = 0; active = true; from = who; m.style.transition = 'none'; };
+  const move = e => {
+    if (!active) return;
+    const t = e.touches[0]; dy = t.clientY - y0; dx = t.clientX - x0;
+    e.preventDefault();
+    if (document.fullscreenElement) return;
+    if (MP.state === 'full' && dy > 0) m.style.transform = `translateY(${dy}px)`;
+    if (MP.state === 'mini') m.style.transform = Math.abs(dx) > Math.abs(dy) ? `translateX(${dx}px)` : `translateY(${Math.max(0, dy)}px)`;
+  };
+  const end = () => {
+    if (!active) return; active = false;
+    m.style.transition = ''; m.style.transform = '';
+    const tap = Math.abs(dy) < 10 && Math.abs(dx) < 10;
+    if (document.fullscreenElement) { if (dy > 80) document.exitFullscreen?.(); else if (tap) mpToggle(); return; }
+    if (MP.state === 'full') {
+      if (dy > 100) mpMinimizeByGesture();
+      else if (dy < -70) (player.requestFullscreen || player.webkitRequestFullscreen)?.call(player);
+      else if (tap && from === 'video') mpToggle();
+    } else if (MP.state === 'mini') {
+      if (dy > 50 || Math.abs(dx) > 110) mpClose();
+      else if (tap) mpMaximize();
+    }
+  };
+  pad.addEventListener('touchstart', e => start(e, 'video'), { passive: true });
+  pad.addEventListener('touchmove', move, { passive: false });
+  pad.addEventListener('touchend', end); pad.addEventListener('touchcancel', end);
+  // En modo mini, toda la barra responde (tocar = maximizar, deslizar = cerrar)
+  const info = $('#mpInfo');
+  info.addEventListener('touchstart', e => start(e, 'bar'), { passive: true });
+  info.addEventListener('touchmove', move, { passive: false });
+  info.addEventListener('touchend', end); info.addEventListener('touchcancel', end);
 }
 const PLAYER = { cc: false, playing: false };
 function setKeepOn(on) { try { window.CriticNative?.keepScreenOn?.(!!on); } catch {} }
@@ -393,33 +483,8 @@ window.addEventListener('message', e => {
   else if (d.event === 'infoDelivery' && d.info && typeof d.info.playerState === 'number') st = d.info.playerState;
   if (st === null || !$('#trFrame')) return;
   PLAYER.playing = st === 1 || st === 3;
-  setKeepOn(PLAYER.playing);
+  setKeepOn(PLAYER.playing); mpPlayIcon();
 });
-function trGestures() {
-  const pad = $('#trTouch'), player = $('#trPlayer'); if (!pad) return;
-  let y0 = 0, x0 = 0, dy = 0, moving = false;
-  pad.addEventListener('touchstart', e => { const t = e.touches[0]; y0 = t.clientY; x0 = t.clientX; dy = 0; moving = true; sheet.style.transition = 'none'; }, { passive: true });
-  pad.addEventListener('touchmove', e => {
-    if (!moving) return;
-    const t = e.touches[0]; dy = t.clientY - y0;
-    if (Math.abs(dy) > Math.abs(t.clientX - x0)) e.preventDefault();
-    if (!document.fullscreenElement && dy > 0) sheet.style.transform = `translateY(${dy}px)`;
-  }, { passive: false });
-  pad.addEventListener('touchend', () => {
-    moving = false; sheet.style.transition = '';
-    const full = !!document.fullscreenElement;
-    if (dy > 90) {
-      if (full) { document.exitFullscreen?.(); sheet.style.transform = ''; }
-      else { ytCmd('pauseVideo'); sheet.style.transform = 'translateY(100%)'; back(); setTimeout(() => { sheet.style.transform = ''; }, 450); }
-    } else if (dy < -70 && !full) {
-      sheet.style.transform = '';
-      (player.requestFullscreen || player.webkitRequestFullscreen)?.call(player);
-    } else {
-      sheet.style.transform = '';
-      if (Math.abs(dy) < 10) { PLAYER.playing = !PLAYER.playing; ytCmd(PLAYER.playing ? 'playVideo' : 'pauseVideo'); trFeedback(PLAYER.playing ? '▶' : '❚❚'); setKeepOn(PLAYER.playing); }
-    }
-  });
-}
 
 /* ---------- Componentes ---------- */
 function posterCard(m, extra = '') {
@@ -700,8 +765,12 @@ function openSheet(html, push = true, withClose = true) {
   sheet.classList.add('open'); sheet.setAttribute('aria-hidden', 'false');
   if (push) history.pushState({ sheet: 1 }, '');
 }
-function closeSheet() { setKeepOn(false); sheet.classList.remove('open'); sheet.setAttribute('aria-hidden', 'true'); setTimeout(() => { if (!sheet.classList.contains('open')) sb.innerHTML = ''; }, 400); }
-window.addEventListener('popstate', () => { if (document.fullscreenElement) document.exitFullscreen?.(); if (sheet.classList.contains('open')) closeSheet(); });
+function closeSheet() { setKeepOn(!!MP.state && PLAYER.playing); sheet.classList.remove('open'); sheet.setAttribute('aria-hidden', 'true'); setTimeout(() => { if (!sheet.classList.contains('open')) sb.innerHTML = ''; }, 400); }
+window.addEventListener('popstate', () => {
+  if (document.fullscreenElement) { document.exitFullscreen?.(); }
+  if (MP.state === 'full') { mpMinimize(); return; }  // atrás con el tráiler abierto = minirreproductor
+  if (sheet.classList.contains('open')) closeSheet();
+});
 const back = () => history.back();
 
 /* ---------- Comentarios propios ----------
