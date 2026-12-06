@@ -18,21 +18,23 @@
     <span class="brand-txt">CRITIC</span>
   </div>
   <div class="top-actions">
+    <button class="icon-btn" id="btnMenu" aria-label="Secciones" aria-haspopup="true" aria-expanded="false"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/></svg></button>
     <button class="icon-btn" id="btnSearch" aria-label="Buscar películas"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg></button>
     <button class="icon-btn" id="btnRefresh" aria-label="Actualizar"><svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.6M20 4v5h-5"/></svg></button>
     <button class="icon-btn" id="btnSettings" aria-label="Ajustes"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/></svg></button>
   </div>
+  <!-- Secciones: menú desplegable (antes eran pestañas fijas debajo de la barra) -->
+  <nav class="menu" id="tabs" hidden>
+    <button data-tab="noticias" class="active">Noticias</button>
+    <button data-tab="cines">Estrenos en cine</button>
+    <button data-tab="plataformas">Plataformas</button>
+    <button data-tab="trailers">Tráilers</button>
+    <button data-tab="rumores">Rumores</button>
+    <button data-tab="criticas">Críticas</button>
+    <button data-tab="criticsight">CriticSight</button>
+  </nav>
 </header>
 
-<nav class="tabs" id="tabs" role="tablist">
-  <button data-tab="noticias" class="active"><span>Noticias</span></button>
-  <button data-tab="cines"><span>Estrenos en cine</span></button>
-  <button data-tab="plataformas"><span>Plataformas</span></button>
-  <button data-tab="trailers"><span>Tráilers</span></button>
-  <button data-tab="rumores"><span>Rumores</span></button>
-  <button data-tab="criticas"><span>Críticas</span></button>
-  <button data-tab="criticsight"><span>CriticSight</span></button>
-</nav>
 
 <main id="view"></main>
 

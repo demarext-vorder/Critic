@@ -2,6 +2,11 @@
 
 ## [Sin publicar] — Critic 2.0 (rama `develop/critic-2.0`)
 
+### Diseño
+- Las secciones pasan a un menú en la barra superior: la destacada queda más arriba.
+- Se quitó la fila "Últimos tráilers": los tráilers aparecen dentro del feed, uno cada 3 notas, con el video grande (estilo X).
+- Corregido: abrir la búsqueda o los ajustes desde la barra no sumaba un paso al historial, y "Atrás" cerraba la app.
+
 ### Estabilidad (Fase 2)
 - Sin conexión o con todas las fuentes caídas aparece un aviso con "Reintentar" en lugar de una carga infinita.
 - Si un medio no responde, sus notas recientes siguen visibles.

@@ -1,0 +1,45 @@
+import os
+import asyncio, json, time
+from playwright.async_api import async_playwright
+import test_fase2_estabilidad as F
+TR = [{'vid': f'vid{i:08d}', 'title': f'Tráiler {i} | Tráiler Oficial', 'ch': 'Warner Bros.' if i % 2 else 'Netflix', 'date': int(time.time()*1000) - i*3600e3, 'type': 'peli' if i % 3 else 'serie', 'desc': ''} for i in range(6)]
+async def main():
+    async with async_playwright() as p:
+        b = await p.chromium.launch(executable_path=os.environ.get('CHROME', '/usr/bin/google-chrome'))
+        ctx = await b.new_context(viewport={'width': 412, 'height': 900}, device_scale_factor=2)
+        await ctx.route('**/proxy*', F.proxy)
+        await ctx.route(lambda u: not u.startswith('http://127.0.0.1') and 'i.ytimg.com' not in u, lambda r: r.abort())
+        await ctx.route('https://i.ytimg.com/**', lambda r: r.fulfill(status=200, content_type='image/svg+xml', body='<svg xmlns="http://www.w3.org/2000/svg" width="480" height="360"><rect width="480" height="360" fill="#2a3b55"/><text x="240" y="190" font-size="40" fill="#fff" text-anchor="middle">VIDEO</text></svg>'))
+        pg = await ctx.new_page(); errs = []
+        pg.on('pageerror', lambda e: errs.append(str(e)))
+        await pg.goto('http://127.0.0.1:8765/index.html')
+        await pg.evaluate("tr => { localStorage.clear(); localStorage.setItem('critic.ytTr2', JSON.stringify(tr)); localStorage.setItem('critic.ytTrAt2', String(Date.now())); }", TR)
+        await pg.reload(); await pg.wait_for_timeout(3000)
+        ok = lambda n, c, i='': print('✅' if c else '❌', n, i)
+        ok('Sin fila de pestañas visible', await pg.evaluate("() => $('#tabs').hidden && !document.querySelector('.tabs')"))
+        ok('Sin sección "Últimos tráilers"', 'ÚLTIMOS TRÁILERS' not in (await pg.evaluate("() => V.innerText")).upper())
+        seq = await pg.evaluate("() => [...$('#newsBox').children].map(c => c.classList.contains('post-tr') ? 'T' : 'N').join('')")
+        ok('Tráilers intercalados cada 3 notas', seq.startswith('NNNT'), seq)
+        await pg.evaluate("() => document.querySelector('.post-tr').scrollIntoView({block:'center'})"); await pg.wait_for_timeout(500)
+        await pg.screenshot(path='ui_feed.png')
+        await pg.evaluate('() => window.scrollTo(0,0)')
+        await pg.click('#btnMenu'); await pg.wait_for_timeout(300)
+        await pg.screenshot(path='ui_menu.png')
+        ok('Menú abre con las 7 secciones', await pg.evaluate("() => !$('#tabs').hidden && $('#tabs').children.length === 7"))
+        await pg.click('#tabs [data-tab=rumores]'); await pg.wait_for_timeout(500)
+        ok('Menú navega a Rumores y se cierra', await pg.evaluate("() => S.tab === 'rumores' && $('#tabs').hidden"))
+        await pg.click('#btnMenu'); await pg.click('#tabs [data-tab=noticias]'); await pg.wait_for_timeout(600)
+        await pg.click('.post-tr .post-main'); await pg.wait_for_timeout(500)
+        ok('Tocar tráiler del feed abre el reproductor', await pg.evaluate("() => MP.state === 'full'"))
+        await pg.evaluate("() => mpClose()"); await pg.wait_for_timeout(500)
+        await pg.click('[data-fnews="Variety"]'); await pg.wait_for_timeout(500)
+        ok('Filtrando por medio no aparecen tráilers', await pg.evaluate("() => !$('#newsBox .post-tr')"))
+        await pg.click('[data-fnews="all"]'); await pg.wait_for_timeout(400)
+        await pg.click('#btnSearch'); await pg.wait_for_timeout(400)
+        await pg.evaluate("() => history.back()"); await pg.wait_for_timeout(500)
+        ok('Botón Buscar + Atrás cierra la búsqueda', await pg.evaluate("() => !sheet.classList.contains('open')"))
+        await pg.click('#btnMenu'); await pg.mouse.click(200, 600); await pg.wait_for_timeout(200)
+        ok('Tocar afuera cierra el menú', await pg.evaluate("() => $('#tabs').hidden"))
+        ok('Sin errores JS', not errs, str(errs[:2]))
+        await b.close()
+asyncio.run(main())

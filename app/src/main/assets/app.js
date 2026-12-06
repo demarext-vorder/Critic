@@ -410,19 +410,34 @@ async function loadYtTrailers(force) {
 function cleanTrailerTitle(t) {
   return t.replace(/\s*[|│]\s*(netflix|prime video|disney\+?|hbo max|max)\b.*$/i, '').replace(/\s{2,}/g, ' ').trim();
 }
-function trCard(v) {
-  return `<button class="trc" data-ytr="${esc(v.vid)}">
-    <div class="trc-img"><img loading="lazy" src="https://i.ytimg.com/vi/${esc(v.vid)}/hqdefault.jpg" alt="">
-      <span class="trc-play"><svg viewBox="0 0 24 24"><path d="M7 4.5l13 7.5-13 7.5z"/></svg></span>
-      <span class="trc-type t-${v.type}">${TT_LABEL[v.type]}</span></div>
-    <span class="src">${esc(v.ch)} · ${ago(v.date)}</span><b>${esc(cleanTrailerTitle(v.title))}</b></button>`;
+// Tráiler como publicación del feed (estilo X: canal arriba, título, video grande)
+function trPost(v) {
+  return `<article class="post post-tr">
+    <header class="post-h"><span class="av av-yt"><svg viewBox="0 0 24 24"><path d="M7 4.5l13 7.5-13 7.5z"/></svg></span><div><b>${esc(v.ch)}</b><small>${ago(v.date)} <span class="badge">Tráiler · ${TT_LABEL[v.type]}</span></small></div></header>
+    <button class="post-main" data-ytr="${esc(v.vid)}" aria-label="Ver tráiler: ${esc(cleanTrailerTitle(v.title))}">
+      <div class="post-txt"><h3>${esc(cleanTrailerTitle(v.title))}</h3></div>
+      <div class="post-vid"><img loading="lazy" src="https://i.ytimg.com/vi/${esc(v.vid)}/hqdefault.jpg" alt="">
+        <span class="trc-play"><svg viewBox="0 0 24 24"><path d="M7 4.5l13 7.5-13 7.5z"/></svg></span></div>
+    </button>
+  </article>`;
 }
+// Feed de noticias con un tráiler cada 3 notas (solo con "Todas"; filtrando por medio se ven solo notas)
+const TR_EVERY = 3;
+function feedHTML(list, f = 'all') {
+  if (!list.length) return newsList(list);
+  const trs = f === 'all' ? S.ytTr : [];
+  let out = '', t = 0;
+  list.slice(0, 80).forEach((n, i) => {
+    out += postCard(n);
+    if ((i + 1) % TR_EVERY === 0 && t < trs.length) out += trPost(trs[t++]);
+  });
+  return out;
+}
+// Cuando llegan los tráilers, se intercalan en el feed (si todavía no estaban)
 function paintTrailers() {
-  const box = $('#trBox'); if (!box) return;
-  const list = S.ytTr.slice(0, 20);
-  if (!S.ytTr.length) { box.innerHTML = `<h2 class="sec">Últimos tráilers</h2><div class="strip">${'<div class="trc"><div class="trc-img sk"></div></div>'.repeat(3)}</div>`; return; }
-  box.innerHTML = `<h2 class="sec">Últimos tráilers</h2>
-    <div class="strip">${list.map(trCard).join('')}</div>`;
+  const box = $('#newsBox');
+  if (!box || S.tab !== 'noticias' || S.filter.news !== 'all' || !S.ytTr.length || box.querySelector('.post-tr') || !S.news.length) return;
+  box.innerHTML = feedHTML(S.feedList || [], 'all');
 }
 // Subtítulos: apagados si el video está en español; prendidos si está en versión original (inglés, etc.)
 function trailerNeedsCC(v) {
@@ -725,10 +740,11 @@ const views = {
     const heroIds = new Set(heroNews.map(n => n.id));
     const newsHero = () => heroHTML(heroNews.map(n => ({ img: n.image, kick: n.src, title: showTitle(n), sub: ago(n.date), attr: `data-news="${n.id}" data-nid="${n.id}"` })));
     const list = S.news.filter(n => (f === 'all' || n.src === f) && !heroIds.has(n.id));
-    V.innerHTML = `<div id="heroBox">${hasTmdb() ? '<div class="hero sk"></div>' : newsHero()}</div><div id="trBox"></div><div id="forYouBox"></div><div id="stripBox"></div>
+    S.feedList = list;
+    V.innerHTML = `<div id="heroBox">${hasTmdb() ? '<div class="hero sk"></div>' : newsHero()}</div><div id="forYouBox"></div><div id="stripBox"></div>
       <h2 class="sec">Últimas noticias <small>${S.news.length} notas</small></h2>
       <div class="chips">${['all', ...srcs].map(s => `<button class="chip ${s === f ? 'on' : ''}" data-fnews="${esc(s)}">${s === 'all' ? 'Todas' : esc(s)}</button>`).join('')}</div>
-      <div id="newsBox">${S.news.length ? newsList(list) : newsState(6)}</div>` + foot();
+      <div id="newsBox">${S.news.length ? feedHTML(list, f) : newsState(6)}</div>` + foot();
     // Primero se traducen las destacadas, después la lista
     translateList([...heroNews, ...list.slice(0, 40)]);
     paintForYou();
@@ -742,7 +758,8 @@ const views = {
     // Si arriba quedaron películas (no notas), la lista vuelve a mostrar todas las notas
     if (slides.length && S.news.length) {
       const full = S.news.filter(n => f === 'all' || n.src === f);
-      $('#newsBox').innerHTML = newsList(full);
+      S.feedList = full;
+      $('#newsBox').innerHTML = feedHTML(full, f);
       translateList(full.slice(0, 40));
     }
     if (up.length) $('#stripBox').innerHTML = `<h2 class="sec">Próximos estrenos <small>${esc(CFG.region)}</small></h2><div class="strip">${up.slice(0, 15).map(m => posterCard(m)).join('')}</div>`;
@@ -1228,7 +1245,7 @@ document.addEventListener('click', e => {
     else render();
     return;
   }
-  if (d.tab) { if (S.tab !== d.tab) { S.tab = d.tab; window.scrollTo(0, 0); render(); } t.scrollIntoView({ inline: 'center', behavior: 'smooth', block: 'nearest' }); }
+  if (d.tab) { menuOpen(false); if (S.tab !== d.tab) { S.tab = d.tab; window.scrollTo(0, 0); render(); } }
   else if (d.close !== undefined) back();
   else if (d.play) { e.preventDefault(); playIn(t); }
   else if (d.person) { e.stopPropagation(); openPerson(d.person); }
@@ -1240,8 +1257,16 @@ document.addEventListener('click', e => {
   else if (d.ftr) { S.filter.trailer = d.ftr; render(); }
   else if (d.cines) { S.filter.cines = d.cines; render(); }
 });
-$('#btnSettings').onclick = openSettings;
-$('#btnSearch').onclick = openSearch;
+$('#btnSettings').onclick = () => { menuOpen(false); openSettings(); };
+$('#btnSearch').onclick = () => { menuOpen(false); openSearch(); };
+// Menú de secciones
+function menuOpen(on) {
+  const m = $('#tabs'), b = $('#btnMenu'); if (!m) return;
+  m.hidden = !on; b.setAttribute('aria-expanded', String(!!on));
+}
+$('#btnMenu').onclick = e => { e.stopPropagation(); menuOpen($('#tabs').hidden); };
+document.addEventListener('click', e => { if (!e.target.closest('#tabs,#btnMenu')) menuOpen(false); }, true);
+window.addEventListener('scroll', () => { if (!$('#tabs').hidden) menuOpen(false); }, { passive: true });
 $('#btnRefresh').onclick = () => refresh(true);
 
 let refreshing = null;

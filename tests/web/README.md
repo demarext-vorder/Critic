@@ -8,6 +8,7 @@ python tests/web/server.py app/src/main/assets &                 # sirve los ass
 python tests/web/test_fase1_seguridad.py      # migración de credenciales, CSP, saneado de feeds
 python tests/web/test_fase1_actualizador.py   # flujo del actualizador del lado JS
 python tests/web/test_fase2_estabilidad.py    # 26 escenarios de estabilidad
+python tests/web/test_feed_y_menu.py          # menú de secciones y tráilers en el feed
 ```
 
 No reemplazan la prueba en un teléfono real (puente nativo, Keystore, instalador de Android).

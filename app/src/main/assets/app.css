@@ -33,12 +33,13 @@ a{color:var(--gold)}
 .icon-btn.spin svg{animation:spin 1s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
 
-/* Tabs */
-.tabs{position:sticky;top:calc(58px + var(--safe-top));z-index:19;display:flex;gap:8px;overflow-x:auto;scrollbar-width:none;
-  padding:6px 14px 12px;background:linear-gradient(#0a0a0be6,#0a0a0b00)}
-.tabs::-webkit-scrollbar{display:none}
-.tabs button{flex:none;padding:8px 14px;border-radius:999px;border:1px solid var(--line);background:var(--bg2);color:var(--mut);font-weight:600;font-size:13.5px;white-space:nowrap;transition:.2s}
-.tabs button.active{background:var(--gold);border-color:var(--gold);color:#16120a;box-shadow:0 4px 18px #e6b45044}
+/* Menú de secciones (desplegable desde la barra superior) */
+.menu{position:absolute;right:12px;top:calc(100% - 2px);min-width:210px;padding:6px;border-radius:14px;background:#151518f7;backdrop-filter:blur(14px);border:1px solid var(--line);box-shadow:0 18px 40px #000c;display:flex;flex-direction:column;animation:fade .18s ease}
+.menu[hidden]{display:none}
+.menu button{text-align:left;padding:12px 14px;min-height:44px;border-radius:10px;font-weight:600;font-size:14.5px;color:var(--mut)}
+.menu button:active{background:#ffffff10}
+.menu button.active{color:var(--gold);background:#e6b4501a}
+#btnMenu[aria-expanded=true]{background:#ffffff14}
 
 main{padding:0 14px;animation:fade .35s ease}
 @keyframes fade{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
@@ -316,3 +317,14 @@ body.has-mini main{padding-bottom:84px}
 .diag summary{cursor:pointer;font-weight:700;font-size:13px;min-height:28px;display:flex;align-items:center}
 .diag-row{font-size:12px;color:var(--dim);padding:8px 0;border-top:1px solid var(--line);word-break:break-word}
 .diag-row b{color:var(--txt)}
+
+/* Tráiler dentro del feed (estilo X: texto arriba, video grande abajo) */
+.post-tr .av-yt{display:grid;place-items:center;background:#e11d2a;color:#fff}
+.post-tr .av-yt svg{width:14px;height:14px;fill:#fff;margin-left:2px}
+.post-tr .post-txt{padding:0 14px 10px}
+.post-tr .post-txt h3{margin:0;font-size:16.5px}
+.post-vid{position:relative;aspect-ratio:16/9;margin:0 14px 12px;border-radius:14px;overflow:hidden;background:var(--card2);border:1px solid #ffffff12}
+.post-vid img{width:100%;height:100%;object-fit:cover}
+.post-vid::after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,#0000 60%,#0009)}
+.post-vid .trc-play{width:58px;height:58px}
+.post-vid .trc-play svg{width:22px;height:22px}
