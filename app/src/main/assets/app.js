@@ -299,7 +299,7 @@ const TRAILER_CHANNELS = [
   { name: 'Universal', h: '@UniversalPicturesLA' },
   { name: 'Paramount', h: '@ParamountPicturesLA' }
 ];
-S.ytTr = LS.get('ytTr', []); S.ytTrAt = LS.get('ytTrAt', 0);
+S.ytTr = LS.get('ytTr2', []); S.ytTrAt = LS.get('ytTrAt2', 0);
 function trailerType(t) {
   if (/document|docuserie|docu-serie|documentary/i.test(t)) return 'doc';
   if (/\bserie\b|\bseries\b|temporada|season|miniserie|\bT\d+\b|episodio|limited series/i.test(t)) return 'serie';
@@ -318,13 +318,13 @@ async function loadYtTrailers(force) {
       }
       const vids = await ytFeed(id, c.name);
       return vids.filter(v => v.vid && /tr[aá]iler|teaser|avance/i.test(v.title) && !/#shorts?\b/i.test(v.title))
-        .map(v => ({ vid: v.vid, title: v.title, ch: c.name, date: v.date, type: trailerType(v.title) }));
+        .map(v => ({ vid: v.vid, title: v.title, ch: c.name, date: v.date, desc: v.summary || '', type: trailerType(v.title + ' ' + (v.summary || '')) }));
     } catch { return []; }
   });
   LS.set('chBad', bad);
   const seen = new Set();
   const all = lists.flat().filter(v => v && !seen.has(v.vid) && seen.add(v.vid)).sort((a, b) => b.date - a.date).slice(0, 40);
-  if (all.length) { S.ytTr = all; S.ytTrAt = Date.now(); LS.set('ytTr', all); LS.set('ytTrAt', S.ytTrAt); }
+  if (all.length) { S.ytTr = all; S.ytTrAt = Date.now(); LS.set('ytTr2', all); LS.set('ytTrAt2', S.ytTrAt); }
 }
 function cleanTrailerTitle(t) {
   return t.replace(/\s*[|│]\s*(netflix|prime video|disney\+?|hbo max|max)\b.*$/i, '').replace(/\s{2,}/g, ' ').trim();
@@ -345,29 +345,59 @@ function paintTrailers() {
     <div class="chips">${[['all', 'Todos'], ['peli', 'Películas'], ['serie', 'Series'], ['doc', 'Documentales']].map(([k, l]) => `<button class="chip ${k === f ? 'on' : ''}" data-ytrf="${k}">${l}</button>`).join('')}</div>
     <div class="strip">${list.length ? list.map(trCard).join('') : '<div class="cmt-empty">No hay tráilers de este tipo por ahora.</div>'}</div>`;
 }
+// Subtítulos: apagados si el video está en español; prendidos si está en versión original (inglés, etc.)
+function trailerNeedsCC(v) {
+  const t = v.title + ' ' + (v.desc || '');
+  if (/doblad|doblaje|espa[ñn]ol latino|en espa[ñn]ol/i.test(t)) return false;
+  return /\b(VO|V\.O\.|VOSE)\b|versi[oó]n original|ingl[eé]s|english|\(en\)/i.test(t);
+}
 function openTrailer(vid) {
   const v = S.ytTr.find(x => x.vid === vid); if (!v) return;
-  const src = `https://www.youtube.com/embed/${encodeURIComponent(vid)}?autoplay=1&playsinline=1&rel=0&modestbranding=1&hl=es-419&cc_load_policy=1&cc_lang_pref=es-419&enablejsapi=1&fs=0`;
+  const cc = trailerNeedsCC(v);
+  const src = `https://www.youtube.com/embed/${encodeURIComponent(vid)}?autoplay=1&playsinline=1&rel=0&modestbranding=1&hl=es-419&cc_lang_pref=es-419&cc_load_policy=${cc ? 1 : 0}&iv_load_policy=3&enablejsapi=1&fs=0&origin=${encodeURIComponent(location.origin)}`;
+  const desc = (v.desc || '').trim();
   openSheet(`<div class="tr-view">
     <div class="tr-head"><div class="meta"><span class="src">${esc(v.ch)}</span><span>${ago(v.date)}</span><span class="badge">${TT_LABEL[v.type]}</span></div>
-    <h1>${esc(cleanTrailerTitle(v.title))}</h1></div>
+    <h1>${esc(cleanTrailerTitle(v.title))}</h1>
+    ${desc ? `<div class="tr-desc" id="trDesc">${esc(desc)}</div>` : ''}</div>
     <div class="tr-player" id="trPlayer">
       <iframe id="trFrame" src="${src}" allow="autoplay; encrypted-media; picture-in-picture" referrerpolicy="strict-origin-when-cross-origin"></iframe>
       <div class="tr-touch" id="trTouch"></div><div class="tr-fb" id="trFb"></div>
     </div>
-    <p class="tr-hint">Deslizá el video hacia abajo para cerrarlo · hacia arriba para verlo en pantalla completa</p>
-    <div class="d-pad"><a class="read-link" href="https://www.youtube.com/watch?v=${esc(vid)}">Ver en YouTube <svg viewBox="0 0 24 24"><path d="M7 17L17 7M9 7h8v8"/></svg></a></div></div>`, true, false);
+    <div class="tr-ctrl"><button class="cc-btn ${cc ? 'on' : ''}" id="ccBtn"><b>CC</b><span>${cc ? 'Subtítulos activados' : 'Subtítulos desactivados'}</span></button>
+      <a class="read-link" style="margin:0" href="https://www.youtube.com/watch?v=${esc(vid)}">Ver en YouTube <svg viewBox="0 0 24 24"><path d="M7 17L17 7M9 7h8v8"/></svg></a></div></div>`, true, false);
+  PLAYER.cc = cc; PLAYER.playing = true;
+  setKeepOn(true);
+  const f = $('#trFrame');
+  f.addEventListener('load', () => { f.contentWindow.postMessage(JSON.stringify({ event: 'listening', id: 'trFrame', channel: 'widget' }), '*'); });
+  $('#ccBtn').onclick = toggleCC;
+  const d = $('#trDesc'); if (d) d.onclick = () => d.classList.toggle('open');
   trGestures();
 }
-/* Gestos tipo YouTube sobre el video: tocar = pausa/sigue, deslizar ↓ = cerrar (o salir de pantalla completa), deslizar ↑ = pantalla completa */
-function ytCmd(func) { const f = $('#trFrame'); if (f) f.contentWindow.postMessage(JSON.stringify({ event: 'command', func, args: [] }), '*'); }
-function trFeedback(icon) {
-  const fb = $('#trFb'); if (!fb) return;
-  fb.innerHTML = icon; fb.classList.remove('on'); void fb.offsetWidth; fb.classList.add('on');
+const PLAYER = { cc: false, playing: false };
+function setKeepOn(on) { try { window.CriticNative?.keepScreenOn?.(!!on); } catch {} }
+function toggleCC() {
+  PLAYER.cc = !PLAYER.cc;
+  const f = $('#trFrame'); if (!f) return;
+  const send = (func, args) => f.contentWindow.postMessage(JSON.stringify({ event: 'command', func, args }), '*');
+  if (PLAYER.cc) { send('loadModule', ['captions']); send('setOption', ['captions', 'track', { languageCode: 'es-419' }]); send('setOption', ['captions', 'track', { languageCode: 'es' }]); }
+  else { send('unloadModule', ['captions']); send('unloadModule', ['cc']); }
+  const b = $('#ccBtn'); b.classList.toggle('on', PLAYER.cc); b.querySelector('span').textContent = PLAYER.cc ? 'Subtítulos activados' : 'Subtítulos desactivados';
 }
+// Estado del reproductor: la pantalla queda encendida solo mientras el video se reproduce
+window.addEventListener('message', e => {
+  if (!/youtube(-nocookie)?\.com$/.test(new URL(e.origin).hostname)) return;
+  let d; try { d = typeof e.data === 'string' ? JSON.parse(e.data) : e.data; } catch { return; }
+  let st = null;
+  if (d.event === 'onStateChange') st = d.info;
+  else if (d.event === 'infoDelivery' && d.info && typeof d.info.playerState === 'number') st = d.info.playerState;
+  if (st === null || !$('#trFrame')) return;
+  PLAYER.playing = st === 1 || st === 3;
+  setKeepOn(PLAYER.playing);
+});
 function trGestures() {
   const pad = $('#trTouch'), player = $('#trPlayer'); if (!pad) return;
-  let y0 = 0, x0 = 0, dy = 0, moving = false, playing = true;
+  let y0 = 0, x0 = 0, dy = 0, moving = false;
   pad.addEventListener('touchstart', e => { const t = e.touches[0]; y0 = t.clientY; x0 = t.clientX; dy = 0; moving = true; sheet.style.transition = 'none'; }, { passive: true });
   pad.addEventListener('touchmove', e => {
     if (!moving) return;
@@ -386,7 +416,7 @@ function trGestures() {
       (player.requestFullscreen || player.webkitRequestFullscreen)?.call(player);
     } else {
       sheet.style.transform = '';
-      if (Math.abs(dy) < 10) { playing = !playing; ytCmd(playing ? 'playVideo' : 'pauseVideo'); trFeedback(playing ? '▶' : '❚❚'); }
+      if (Math.abs(dy) < 10) { PLAYER.playing = !PLAYER.playing; ytCmd(PLAYER.playing ? 'playVideo' : 'pauseVideo'); trFeedback(PLAYER.playing ? '▶' : '❚❚'); setKeepOn(PLAYER.playing); }
     }
   });
 }
@@ -670,7 +700,7 @@ function openSheet(html, push = true, withClose = true) {
   sheet.classList.add('open'); sheet.setAttribute('aria-hidden', 'false');
   if (push) history.pushState({ sheet: 1 }, '');
 }
-function closeSheet() { sheet.classList.remove('open'); sheet.setAttribute('aria-hidden', 'true'); setTimeout(() => { if (!sheet.classList.contains('open')) sb.innerHTML = ''; }, 400); }
+function closeSheet() { setKeepOn(false); sheet.classList.remove('open'); sheet.setAttribute('aria-hidden', 'true'); setTimeout(() => { if (!sheet.classList.contains('open')) sb.innerHTML = ''; }, 400); }
 window.addEventListener('popstate', () => { if (document.fullscreenElement) document.exitFullscreen?.(); if (sheet.classList.contains('open')) closeSheet(); });
 const back = () => history.back();
 

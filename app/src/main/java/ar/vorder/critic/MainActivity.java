@@ -186,6 +186,15 @@ public class MainActivity extends Activity {
             }).start();
         }
 
+        /** Mantiene la pantalla encendida mientras se reproduce un video. */
+        @JavascriptInterface
+        public void keepScreenOn(final boolean on) {
+            runOnUiThread(() -> {
+                if (on) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            });
+        }
+
         @JavascriptInterface
         public void clearHistory() {
             runOnUiThread(() -> { if (web != null) web.clearHistory(); });
