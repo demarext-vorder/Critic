@@ -5,9 +5,32 @@
 'use strict';
 
 /* ---------- Configuración ---------- */
+/* Diagnóstico: últimos eventos de error (se ven en Ajustes › Diagnóstico). Nunca guarda claves ni tokens. */
+const DIAG = {
+  list: (() => { try { return JSON.parse(localStorage.getItem('critic.diag') || '[]'); } catch { return []; } })(),
+  add(area, msg) {
+    const e = { at: Date.now(), area, msg: String(msg || '').replace(/(api_key|apikey|token)=[^&\s]+/gi, '$1=…').slice(0, 160) };
+    console.warn('[Critic]', area, e.msg);
+    this.list.push(e); if (this.list.length > 40) this.list.splice(0, this.list.length - 40);
+    try { localStorage.setItem('critic.diag', JSON.stringify(this.list)); } catch {}
+  }
+};
+// Cachés que se pueden achicar si el almacenamiento se llena (de menos a más importante)
+const PRUNABLE = ['tr', 'trailers', 'ytTr2', 'cs', 'news'];
 const LS = {
   get(k, d) { try { const v = localStorage.getItem('critic.' + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
-  set(k, v) { try { localStorage.setItem('critic.' + k, JSON.stringify(v)); } catch { /* sin espacio */ } },
+  set(k, v) {
+    const raw = JSON.stringify(v);
+    try { localStorage.setItem('critic.' + k, raw); return true; }
+    catch (e) {
+      DIAG.add('almacenamiento', `Sin espacio guardando "${k}" (${Math.round(raw.length / 1024)} KB)`);
+      for (const c of PRUNABLE) {
+        if (c === k) continue;
+        try { localStorage.removeItem('critic.' + c); localStorage.setItem('critic.' + k, raw); return true; } catch {}
+      }
+      return false;
+    }
+  },
   del(k) { try { localStorage.removeItem('critic.' + k); } catch {} }
 };
 const BUILD = window.CRITIC_CONFIG || {};
@@ -46,7 +69,8 @@ const CRITICSIGHT = { name: 'CriticSight Oficial', id: 'UCxnQRFoNbzvbYbnnweyn1tA
 
 const RX = {
   tv: /\b(temporada|season \d|episodio|episode|series? de tv|tv series|showrunner|miniserie|reality show)\b/i,
-  rumor: /\b(rumou?r(es|s)?|reportedly|scoop|insider|leak(ed|s)?|in talks|eyeing|eyed|could return|may return|in early talks|exclusive|exclusiva|filtraci[oó]n|filtrad[oa]s?|seg[uú]n fuentes|estar[ií]a|podr[ií]a (volver|regresar|protagonizar|dirigir|unirse)|en conversaciones|en negociaciones|negocia|rumorea|especula(ci[oó]n|n)?|teor[ií]a)\b/i,
+  // "Exclusive/exclusiva" y "scoop" NO cuentan: son noticias que el medio publica con sus fuentes.
+  rumor: /\b(rumou?r(es|s)?|rumored|rumoured|reportedly|insider|leak(ed|s)?|in talks|in early talks|eyeing|eyed|could return|may return|filtraci[oó]n|filtrad[oa]s?|seg[uú]n fuentes|estar[ií]a|podr[ií]a (volver|regresar|protagonizar|dirigir|unirse)|en conversaciones|en negociaciones|negocia|rumorea|especula(ci[oó]n|n)?|teor[ií]a)\b/i,
   review: /\b(review|reviews|cr[ií]tica|rese[ñn]a|an[aá]lisis de)\b/i,
   stream: /\b(netflix|prime video|amazon prime|disney\+|disney plus|hbo max|\bmax\b|apple tv|paramount\+|mubi|streaming|plataforma)\b/i
 };
@@ -60,6 +84,8 @@ async function get(url, type = 'text', timeout = 20000) {
     const r = await fetch(PROXY + encodeURIComponent(url), { signal: ctrl.signal });
     if (!r.ok) throw new Error('HTTP ' + r.status);
     return type === 'json' ? await r.json() : await r.text();
+  } catch (e) {
+    throw new Error(e.name === 'AbortError' ? 'Tiempo de espera agotado' : e.message);
   } finally { clearTimeout(t); }
 }
 async function pool(items, n, fn) {
@@ -167,32 +193,59 @@ const S = {
   loading: false
 };
 
+// Enlace canónico para detectar la misma nota (sin parámetros de seguimiento, sin www, https)
+const TRACK = /^(utm_\w+|fbclid|gclid|mc_cid|mc_eid|ref|ref_src|cmpid|smid|taid|_ga|ito|src)$/i;
+function canon(link) {
+  try {
+    const u = new URL(link); u.protocol = 'https:'; u.hostname = u.hostname.replace(/^www\./, ''); u.hash = '';
+    [...u.searchParams.keys()].forEach(k => { if (TRACK.test(k)) u.searchParams.delete(k); });
+    return u.toString().replace(/\/(\?|$)/, '$1');
+  } catch { return link; }
+}
+const normTitle = t => String(t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9ñ]+/g, ' ').trim();
+// Devuelve { ok, fail, total } para que la interfaz no anuncie éxito si fallaron fuentes.
 async function loadNews(force) {
-  if (!force && S.news.length && Date.now() - S.newsAt < 15 * 60e3) return;
+  if (!force && S.news.length && Date.now() - S.newsAt < 15 * 60e3) return { ok: 0, fail: 0, total: 0, cached: true };
   const active = FEEDS.filter(f => !CFG.off.includes(f.id));
+  const failed = new Set();
   const res = await pool(active, 5, async f => {
-    try { const xml = await get(f.url); const items = parseFeed(xml, f); S.feedStatus[f.id] = { ok: true, n: items.length, at: Date.now() }; return items; }
-    catch (e) { S.feedStatus[f.id] = { ok: false, err: String(e.message || e), at: Date.now() }; return []; }
+    try { const xml = await get(f.url); const items = parseFeed(xml, f); S.feedStatus[f.id] = { ok: true, n: items.length, at: Date.now(), lastOk: Date.now() }; return items; }
+    catch (e) {
+      failed.add(f.id);
+      S.feedStatus[f.id] = Object.assign({}, S.feedStatus[f.id], { ok: false, err: String(e.message || e), at: Date.now() });
+      DIAG.add('fuente ' + f.name, e.message || e);
+      return [];
+    }
   });
   let all = res.flat().filter(Boolean);
+  // Si una fuente falló, se conservan sus notas anteriores (máx. 3 días) en lugar de desaparecer.
+  const keepFrom = Date.now() - 3 * 864e5;
+  all = all.concat(S.news.filter(n => failed.has(n.srcId) && (n.date || 0) > keepFrom));
   // Micropsia publica cada crítica en inglés y en español: nos quedamos con la versión en español.
   all = all.filter(x => !(x.srcId === 'micropsia' && /\bReview\b/.test(x.title)));
   // Solo cine: afuera lo que es claramente TV.
   all = all.filter(x => !RX.tv.test(x.title));
-  const seen = new Set();
-  all = all.filter(x => !seen.has(x.link) && seen.add(x.link)).sort((a, b) => b.date - a.date).slice(0, 220);
+  // Duplicados: mismo enlace canónico o mismo título (se queda la primera aparición = fuente más reciente)
+  const seenL = new Set(), seenT = new Set();
+  all = all.sort((a, b) => b.date - a.date).filter(x => {
+    const l = canon(x.link), t = normTitle(x.title);
+    if (seenL.has(l) || (t.length > 25 && seenT.has(t))) return false;
+    seenL.add(l); seenT.add(t); return true;
+  }).slice(0, 220);
   // Conserva traducciones previas
   const prev = new Map(S.news.map(n => [n.id, n]));
   all.forEach(n => { const p = prev.get(n.id); if (p && p.tTitle) { n.tTitle = p.tTitle; n.tSummary = p.tSummary; } });
   if (all.length) { S.news = all; S.newsAt = Date.now(); LS.set('news', all); LS.set('newsAt', S.newsAt); }
+  S.newsTried = true;
   LS.set('feedStatus', S.feedStatus);
+  return { ok: active.length - failed.size, fail: failed.size, total: active.length };
 }
 function classify(n) {
   const t = (n.title + ' ' + n.summary);
   return { rumor: RX.rumor.test(n.title) || /\brumor/i.test(t), review: n.reviewFeed || RX.review.test(n.title), stream: RX.stream.test(t) };
 }
-const showTitle = n => n.tTitle || n.title;
-const showSum = n => n.tSummary || n.summary;
+const showTitle = n => (CFG.translate && n.tTitle) || n.title;
+const showSum = n => (CFG.translate && n.tSummary) || n.summary;
 
 /* Traduce en segundo plano lo que está a la vista */
 let trRunning = false;
@@ -208,12 +261,13 @@ async function translateList(list) {
       try {
         n.tTitle = await translate(n.title);
         n.tSummary = n.summary ? await translate(n.summary) : '';
+        if (!CFG.translate) return;   // se desactivó mientras traducía
         document.querySelectorAll(`[data-nid="${n.id}"]`).forEach(el => {
           const h = el.querySelector('.nt'); if (h) h.textContent = n.tTitle;
           const p = el.querySelector('.ns'); if (p) p.textContent = n.tSummary;
           const b = el.querySelector('.badge.tr'); if (b) b.textContent = 'Traducido';
         });
-      } catch {}
+      } catch (e) { DIAG.add('traducción', e.message); }
     });
     LS.set('news', S.news);
   } finally {
@@ -233,9 +287,13 @@ async function tmdb(path, params = {}) {
   if (S.tmdb[url] && Date.now() - S.tmdb[url].at < 30 * 60e3) return S.tmdb[url].data;
   let data;
   if (isBearer) {
-    const r = await fetch(url, { headers: { Authorization: 'Bearer ' + key, accept: 'application/json' } });
-    if (!r.ok) throw new Error('TMDB ' + r.status);
-    data = await r.json();
+    const ctrl = new AbortController(); const t = setTimeout(() => ctrl.abort(), 20000);
+    try {
+      const r = await fetch(url, { headers: { Authorization: 'Bearer ' + key, accept: 'application/json' }, signal: ctrl.signal });
+      if (!r.ok) throw new Error('TMDB respondió ' + r.status);
+      data = await r.json();
+    } catch (e) { throw new Error(e.name === 'AbortError' ? 'TMDB no respondió a tiempo' : e.message); }
+    finally { clearTimeout(t); }
   } else data = await get(url, 'json');
   if (data && data.success === false) throw new Error(data.status_message || 'TMDB error');
   S.tmdb[url] = { at: Date.now(), data };
@@ -443,7 +501,7 @@ function mpClose() {
   m.className = 'is-gone'; MP.state = null;
   document.body.classList.remove('has-mini');
   setTimeout(() => { if (!MP.state) m.innerHTML = ''; }, 300);
-  if (wasFull) history.back();
+  if (wasFull) { SHEET.skipPop++; history.back(); }
 }
 const YT_ORIGIN = 'https://www.youtube.com';
 function ytCmd(func) { const f = $('#trFrame'); if (f && f.contentWindow) f.contentWindow.postMessage(JSON.stringify({ event: 'command', func, args: [] }), YT_ORIGIN); }
@@ -517,7 +575,7 @@ function posterCard(m, extra = '') {
 }
 function newsBadges(n) {
   const c = classify(n); let b = '';
-  if (n.lang === 'en') b += `<span class="badge tr">${n.tTitle ? 'Traducido' : 'Traduciendo…'}</span>`;
+  if (n.lang === 'en') b += CFG.translate ? `<span class="badge tr">${n.tTitle ? 'Traducido' : 'Traduciendo…'}</span>` : '<span class="badge">EN</span>';
   if (c.rumor) b += '<span class="badge rumor">Rumor</span>';
   if (c.review) b += '<span class="badge review">Crítica</span>';
   return b;
@@ -649,12 +707,17 @@ function needKey(what) {
     <p>${esc(what)} sale de la base oficial de TMDB (la misma que usan JustWatch y muchas apps). La clave es gratis.</p>
     <div class="btns"><a class="btn" href="https://www.themoviedb.org/settings/api">Conseguir clave</a><button class="btn ghost" data-open="settings">Pegar clave</button></div></div>`;
 }
+// Estado sin notas: carga (primera vez) o error con botón para reintentar, nunca carga infinita
+function newsState(n = 6) {
+  if (!S.newsTried) return skeleton(n);
+  return `<div class="empty"><div class="big">📡</div><h3>No pudimos traer noticias</h3><p>${navigator.onLine === false ? 'Estás sin conexión.' : 'Ninguna fuente respondió.'} Revisá tu conexión y probá de nuevo.</p><div class="btns"><button class="btn" data-retry>Reintentar</button></div></div>`;
+}
 const skeleton = n => Array.from({ length: n }, () => '<div class="news"><div class="thumb sk"></div><div style="flex:1"><div class="sk" style="height:12px;width:40%;margin:6px 0"></div><div class="sk" style="height:14px;margin:8px 0"></div><div class="sk" style="height:14px;width:70%"></div></div></div>').join('');
 
 /* ---------- Vistas ---------- */
 const V = $('#view');
 const views = {
-  async noticias() {
+  async noticias(rid) {
     const srcs = [...new Set(S.news.map(n => n.src))];
     const f = S.filter.news;
     // Destacadas: las primeras notas con imagen. No se repiten en la lista de abajo.
@@ -665,15 +728,15 @@ const views = {
     V.innerHTML = `<div id="heroBox">${hasTmdb() ? '<div class="hero sk"></div>' : newsHero()}</div><div id="trBox"></div><div id="forYouBox"></div><div id="stripBox"></div>
       <h2 class="sec">Últimas noticias <small>${S.news.length} notas</small></h2>
       <div class="chips">${['all', ...srcs].map(s => `<button class="chip ${s === f ? 'on' : ''}" data-fnews="${esc(s)}">${s === 'all' ? 'Todas' : esc(s)}</button>`).join('')}</div>
-      <div id="newsBox">${S.news.length ? newsList(list) : skeleton(6)}</div>` + foot();
+      <div id="newsBox">${S.news.length ? newsList(list) : newsState(6)}</div>` + foot();
     // Primero se traducen las destacadas, después la lista
     translateList([...heroNews, ...list.slice(0, 40)]);
     paintForYou();
     paintTrailers();
-    loadYtTrailers(false).then(() => { if (S.tab === 'noticias') paintTrailers(); });
+    loadYtTrailers(false).then(() => { if (rid === S.rid) paintTrailers(); }).catch(e => DIAG.add('tráilers', e.message));
     if (!hasTmdb()) return startHero();
-    const [np, up] = await Promise.all([nowPlaying().catch(() => []), upcoming().catch(() => [])]);
-    if (S.tab !== 'noticias' || !$('#heroBox')) return;
+    const [np, up] = await Promise.all([nowPlaying().catch(e => (DIAG.add('TMDB', e.message), [])), upcoming().catch(() => [])]);
+    if (rid !== S.rid || !$('#heroBox')) return;
     const slides = np.filter(m => m.backdrop_path).slice(0, 7);
     $('#heroBox').innerHTML = slides.length ? heroHTML(slides.map(m => ({ img: TMDB_IMG(m.backdrop_path, 'w1280'), kick: 'En cines', title: m.title, sub: `★ ${m.vote_average?.toFixed(1) || '–'} · ${fmtDate(m.release_date)}`, attr: `data-movie="${m.id}"` }))) : newsHero();
     // Si arriba quedaron películas (no notas), la lista vuelve a mostrar todas las notas
@@ -685,7 +748,7 @@ const views = {
     if (up.length) $('#stripBox').innerHTML = `<h2 class="sec">Próximos estrenos <small>${esc(CFG.region)}</small></h2><div class="strip">${up.slice(0, 15).map(m => posterCard(m)).join('')}</div>`;
     startHero();
   },
-  async cines() {
+  async cines(rid) {
     if (!hasTmdb()) { V.innerHTML = needKey('La cartelera y los próximos estrenos'); return; }
     const mode = S.filter.cines;
     V.innerHTML = `<h2 class="sec">${mode === 'now' ? 'En cartelera' : 'Próximamente'} <small>${esc(CFG.region)}</small></h2>
@@ -693,13 +756,14 @@ const views = {
       <div class="grid" id="cg">${'<div class="poster"><div class="pimg sk"></div></div>'.repeat(9)}</div>`;
     try {
       const list = mode === 'now' ? await nowPlaying() : await upcoming();
+      if (rid !== S.rid) return;
       $('#cg').innerHTML = list.map(m => posterCard(m)).join('') || '<div class="empty">Sin datos.</div>';
       const relNews = S.news.filter(n => /estreno|taquilla|box office|cartelera|opening weekend/i.test(n.title)).slice(0, 8);
       if (relNews.length) V.insertAdjacentHTML('beforeend', `<h2 class="sec">Taquilla y estrenos</h2>${relNews.map(newsRow).join('')}`);
       translateList(relNews);
-    } catch (e) { $('#cg').innerHTML = `<div class="empty">No pude cargar TMDB: ${esc(e.message)}</div>`; }
+    } catch (e) { if (rid === S.rid) $('#cg').innerHTML = errBox('No pude cargar la cartelera', e); }
   },
-  async plataformas() {
+  async plataformas(rid) {
     if (!hasTmdb()) { V.innerHTML = needKey('Los estrenos en plataformas (datos de JustWatch)'); return; }
     V.innerHTML = `<h2 class="sec">Estrenos en plataformas <small>${esc(CFG.region)}</small></h2>
       <p class="note">Películas recientes que ya están en streaming. Disponibilidad: JustWatch.</p>
@@ -707,16 +771,18 @@ const views = {
       <div class="grid" id="pg">${'<div class="poster"><div class="pimg sk"></div></div>'.repeat(9)}</div>`;
     try {
       const provs = await providersList();
+      if (rid !== S.rid) return;
       const cur = S.filter.prov;
       $('#pchips').innerHTML = `<button class="chip ${!cur ? 'on' : ''}" data-prov="">Todas</button>` + provs.map(p => `<button class="chip ${cur == p.provider_id ? 'on' : ''}" data-prov="${p.provider_id}"><img src="${TMDB_IMG(p.logo_path, 'w92')}" alt="">${esc(p.provider_name)}</button>`).join('');
       const list = await streamingNew(cur);
+      if (rid !== S.rid) return;
       $('#pg').innerHTML = list.map(m => posterCard(m)).join('') || '<div class="empty">Sin resultados para esta plataforma.</div>';
       const sn = S.news.filter(n => classify(n).stream).slice(0, 10);
       if (sn.length) V.insertAdjacentHTML('beforeend', `<h2 class="sec">Novedades streaming</h2>${sn.map(newsRow).join('')}`);
       translateList(sn);
-    } catch (e) { $('#pg').innerHTML = `<div class="empty">No pude cargar plataformas: ${esc(e.message)}</div>`; }
+    } catch (e) { if (rid === S.rid) $('#pg').innerHTML = errBox('No pude cargar plataformas', e); }
   },
-  async trailers() {
+  async trailers(rid) {
     if (!hasTmdb() && !CFG.channels.length) { V.innerHTML = needKey('Los tráilers oficiales en español latino'); return; }
     const f = S.filter.trailer;
     V.innerHTML = `<h2 class="sec">Tráilers oficiales <small>español latino</small></h2>
@@ -732,37 +798,46 @@ const views = {
       await loadTrailers();
       const extra = await extraChannelVideos().catch(() => []);
       extra.forEach(v => { if (!S.trailers.find(t => t.key === v.vid)) S.trailers.push({ key: v.vid, name: v.title, kind: /doblad|latino/i.test(v.title) ? 'dub' : 'sub', k4: /4k/i.test(v.title), date: v.date, movie: null, title: v.title, vid: v.vid }); });
-      if (S.tab === 'trailers') paint();
-    } catch (e) { if (!S.trailers.length) $('#tg').innerHTML = `<div class="empty">No pude cargar tráilers: ${esc(e.message)}</div>`; }
+      if (rid === S.rid) paint();
+    } catch (e) { if (rid === S.rid && !S.trailers.length) $('#tg').innerHTML = errBox('No pude cargar tráilers', e); }
   },
   async rumores() {
     const list = S.news.filter(n => classify(n).rumor);
-    V.innerHTML = `<h2 class="sec">Rumores y exclusivas</h2>
-      <div class="rumor-banner">⚠️ <div>Información no confirmada oficialmente. Viene de exclusivas e informes de medios de la industria (Deadline, Variety, THR…). Tomala con pinzas.</div></div>
-      ${S.news.length ? newsList(list, 'Todavía no hay rumores en las fuentes.') : skeleton(5)}` + foot();
+    V.innerHTML = `<h2 class="sec">Rumores y negociaciones</h2>
+      <div class="rumor-banner">⚠️ <div>Información no confirmada oficialmente: rumores, filtraciones y negociaciones en curso según medios de la industria (Deadline, Variety, THR…). Tomala con pinzas.</div></div>
+      ${S.news.length ? newsList(list, 'Todavía no hay rumores en las fuentes.') : newsState(5)}` + foot();
     translateList(list);
   },
   async criticas() {
     const list = S.news.filter(n => classify(n).review);
     V.innerHTML = `<h2 class="sec">Críticas</h2><p class="note">Micropsia (Diego Lerer), RogerEbert.com, Variety, IndieWire, Espinof y más.</p>
-      ${S.news.length ? newsList(list, 'Todavía no hay críticas en las fuentes.') : skeleton(5)}` + foot();
+      ${S.news.length ? newsList(list, 'Todavía no hay críticas en las fuentes.') : newsState(5)}` + foot();
     translateList(list);
   },
-  async criticsight() {
+  async criticsight(rid) {
     V.innerHTML = `<h2 class="sec">CriticSight <small>YouTube</small></h2>
       <p class="note">Las reseñas y noticias más recientes de CriticSight Oficial.</p>
       <div class="vgrid" id="csg">${S.cs.length ? S.cs.map(videoCard).join('') : '<div class="vid"><div class="frame sk"></div></div>'.repeat(3)}</div>
       <div class="btns"><a class="btn ghost" href="https://www.youtube.com/channel/${CRITICSIGHT.id}">Abrir canal en YouTube</a></div>`;
-    try { await loadCS(); if (S.tab === 'criticsight') $('#csg').innerHTML = S.cs.map(videoCard).join('') || '<div class="empty">Sin videos.</div>'; }
-    catch (e) { if (!S.cs.length) $('#csg').innerHTML = `<div class="empty">No pude cargar el canal: ${esc(e.message)}</div>`; }
+    try { await loadCS(); if (rid === S.rid) $('#csg').innerHTML = S.cs.map(videoCard).join('') || '<div class="empty">Sin videos.</div>'; }
+    catch (e) { if (rid === S.rid && !S.cs.length) $('#csg').innerHTML = errBox('No pude cargar el canal', e); }
   }
 };
+function errBox(title, e, retry = true) {
+  DIAG.add(title, e && e.message);
+  return `<div class="empty"><div class="big">⚠️</div><h3>${esc(title)}</h3><p>${navigator.onLine === false ? 'Estás sin conexión.' : esc((e && e.message) || 'Error desconocido')}</p>${retry ? '<div class="btns"><button class="btn" data-retry>Reintentar</button></div>' : ''}</div>`;
+}
 function foot() { return `<div class="foot">Fuentes: ${FEEDS.map(f => esc(f.name)).join(' · ')} · TMDB · JustWatch · IMDb · YouTube<br>Traducción automática al español.</div>`; }
 function heroHTML(slides) {
   if (!slides.length) return '';
   return `<section class="hero"><div class="hero-track" id="heroT">${slides.map(s => `<button class="hero-slide" ${s.attr}>${img(s.img, s.title)}<div class="hero-cap"><span class="kick">${esc(s.kick)}</span><h3 class="nt">${esc(s.title)}</h3><p>${esc(s.sub)}</p></div></button>`).join('')}</div><div class="dots" id="heroD">${slides.map((_, i) => `<i class="${i ? '' : 'on'}"></i>`).join('')}</div></section>`;
 }
 let heroTimer;
+window.addEventListener('resize', () => {
+  const t = $('#heroT'), d = $('#heroD'); if (!t || !d) return;
+  const i = Math.max(0, [...d.children].findIndex(x => x.classList.contains('on')));
+  t.scrollTo({ left: i * t.clientWidth, behavior: 'auto' });
+});
 function startHero() {
   clearInterval(heroTimer);
   const t = $('#heroT'), d = $('#heroD'); if (!t) return;
@@ -772,26 +847,46 @@ function startHero() {
   heroTimer = setInterval(() => { if (!document.body.contains(t)) return clearInterval(heroTimer); i = (i + 1) % n; t.scrollTo({ left: i * t.clientWidth, behavior: 'smooth' }); }, 5500);
 }
 
+// Cada render tiene un número: una carga que termina tarde no escribe sobre otra pestaña.
 async function render() {
+  const rid = S.rid = (S.rid || 0) + 1;
   document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('active', b.dataset.tab === S.tab));
   V.style.animation = 'none'; void V.offsetWidth; V.style.animation = '';
-  await views[S.tab]();
+  try { await views[S.tab](rid); }
+  catch (e) { DIAG.add('pantalla ' + S.tab, e.message); if (rid === S.rid) V.innerHTML = errBox('Algo salió mal en esta sección', e); }
 }
 
 /* ---------- Hoja de detalle ---------- */
 const sheet = $('#sheet'), sb = $('#sheetBody');
 const closeBtn = '<button class="sheet-close" data-close><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>';
-function openSheet(html, push = true, withClose = true) {
+/* Navegación de la hoja por niveles: nota → película → actor; "atrás" vuelve al nivel anterior.
+   Cada pantalla recibe un token; si el usuario cierra o navega mientras algo carga, ese resultado se descarta. */
+const SHEET = { tok: 0, stack: [], skipPop: 0 };
+function sheetScreen(replay, isReplay) {
+  if (!isReplay) { SHEET.stack.push(replay); history.pushState({ sheet: SHEET.stack.length }, ''); }
+  return ++SHEET.tok;
+}
+const sheetLive = tok => tok === SHEET.tok && sheet.classList.contains('open');
+function drawSheet(html, withClose = true) {
   sheet.style.transform = ''; sheet.style.transition = '';
   sb.innerHTML = (withClose ? closeBtn : '') + html; sheet.scrollTop = 0;
   sheet.classList.add('open'); sheet.setAttribute('aria-hidden', 'false');
-  if (push) history.pushState({ sheet: 1 }, '');
 }
-function closeSheet() { setKeepOn(!!MP.state && PLAYER.playing); sheet.classList.remove('open'); sheet.setAttribute('aria-hidden', 'true'); setTimeout(() => { if (!sheet.classList.contains('open')) sb.innerHTML = ''; }, 400); }
+function closeSheet() {
+  SHEET.tok++; SHEET.stack = [];
+  setKeepOn(!!MP.state && PLAYER.playing); sheet.classList.remove('open'); sheet.setAttribute('aria-hidden', 'true');
+  setTimeout(() => { if (!sheet.classList.contains('open')) sb.innerHTML = ''; }, 400);
+}
 window.addEventListener('popstate', () => {
+  if (SHEET.skipPop) { SHEET.skipPop--; return; }       // "atrás" provocado por la propia app (cerrar reproductor)
   if (document.fullscreenElement) { document.exitFullscreen?.(); }
   if (MP.state === 'full') { mpMinimize(); return; }  // atrás con el tráiler abierto = minirreproductor
-  if (sheet.classList.contains('open')) closeSheet();
+  if (sheet.classList.contains('open')) {
+    SHEET.stack.pop();
+    const prev = SHEET.stack[SHEET.stack.length - 1];
+    if (prev) { try { prev(); } catch (e) { DIAG.add('navegación', e.message); closeSheet(); } }
+    else closeSheet();
+  }
 });
 const back = () => history.back();
 
@@ -846,9 +941,27 @@ async function findIssue(n) {
   const q = `"${issueTerm(n)}" type:issue in:title repo:${GH_REPO}`;
   const r = await GH.api('/search/issues?q=' + encodeURIComponent(q));
   if (r.status !== 200) throw new Error('GitHub no respondió (' + r.status + ')');
-  const it = (r.data.items || []).find(i => i.title.toLowerCase().includes(issueTerm(n).toLowerCase()));
-  if (it) { map[n.id] = it.number; LS.set('issues', map); }
-  return it ? it.number : null;
+  // Si por una carrera existieran varios hilos, todos usan siempre el más antiguo.
+  const want = issueTerm(n).toLowerCase();
+  const hits = (r.data.items || []).filter(i => i.title.trim().toLowerCase() === want).sort((a, b) => a.number - b.number);
+  if (hits[0]) { map[n.id] = hits[0].number; LS.set('issues', map); }
+  return hits[0] ? hits[0].number : null;
+}
+// Evita crear dos hilos para la misma nota si se publica dos veces seguidas
+const ISSUE_LOCK = {};
+function ensureIssue(n) {
+  if (ISSUE_LOCK[n.id]) return ISSUE_LOCK[n.id];
+  return (ISSUE_LOCK[n.id] = (async () => {
+    let num = await findIssue(n);
+    if (num) return num;
+    const body = JSON.stringify({ title: issueTerm(n), body: `# ${n.tTitle || n.title}\n\n${n.src} · ${n.link}` });
+    const r = await nreq('POST', `${UT_API}/repos/${GH_REPO}/issues?label=comentarios`, { 'Content-Type': 'application/json', Accept: 'application/vnd.github+json' }, body, true);
+    if (r.status === 401) { await GH.logout(false); throw new Error('La sesión venció, volvé a publicar'); }
+    if (r.status !== 201) throw new Error('No se pudo crear el hilo (' + r.status + ')');
+    num = JSON.parse(r.text).number;
+    const map = LS.get('issues', {}); map[n.id] = num; LS.set('issues', map);
+    return num;
+  })().finally(() => { delete ISSUE_LOCK[n.id]; }));
 }
 function commentHTML(c) {
   return `<div class="cmt"><img class="cmt-av" src="${esc(c.user.avatar_url)}&s=80" alt=""><div class="cmt-b"><div class="cmt-h"><b>${esc(c.user.login)}</b><span>${ago(new Date(c.created_at).getTime())}</span></div><div class="cmt-t">${esc(c.body)}</div></div></div>`;
@@ -867,7 +980,11 @@ async function mountComments(n) {
   const ta = $('#cmtTxt');
   const draft = LS.get('draft');
   if (draft && draft.id === n.id) ta.value = draft.text;
-  ta.addEventListener('input', () => { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 180) + 'px'; });
+  let dT;
+  ta.addEventListener('input', () => {
+    ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 180) + 'px';
+    clearTimeout(dT); dT = setTimeout(() => { const v = ta.value.trim(); if (v) LS.set('draft', { id: n.id, text: ta.value, auto: false }); else LS.del('draft'); }, 600);
+  });
   $('#cmtPub').onclick = () => publishComment(n);
   if ($('#ghOut')) $('#ghOut').onclick = async e => { e.preventDefault(); await GH.logout(); mountComments(n); };
   loadComments(n);
@@ -878,10 +995,16 @@ async function loadComments(n) {
   try {
     const num = await findIssue(n);
     if (!num) { list.innerHTML = '<div class="cmt-empty">Todavía no hay comentarios. ¡Sé el primero!</div>'; return; }
-    const r = await GH.api(`/repos/${GH_REPO}/issues/${num}/comments?per_page=100`);
-    if (r.status !== 200) throw new Error('GitHub no respondió (' + r.status + ')');
+    // Paginación: hasta 10 páginas de 100 comentarios
+    let all = [];
+    for (let page = 1; page <= 10; page++) {
+      const r = await GH.api(`/repos/${GH_REPO}/issues/${num}/comments?per_page=100&page=${page}`);
+      if (r.status !== 200) throw new Error('GitHub no respondió (' + r.status + ')');
+      all = all.concat(r.data || []);
+      if (!r.data || r.data.length < 100) break;
+    }
     if ($('#cmtList') !== list) return;
-    list.innerHTML = r.data.length ? r.data.map(commentHTML).join('') : '<div class="cmt-empty">Todavía no hay comentarios. ¡Sé el primero!</div>';
+    list.innerHTML = all.length ? all.map(commentHTML).join('') : '<div class="cmt-empty">Todavía no hay comentarios. ¡Sé el primero!</div>';
   } catch (e) { list.innerHTML = `<div class="cmt-empty">No pude cargar los comentarios. ${esc(e.message)}</div>`; }
 }
 async function publishComment(n) {
@@ -889,35 +1012,34 @@ async function publishComment(n) {
   const text = ta.value.trim();
   if (!text) { ta.focus(); return; }
   if (!GH.token) { LS.set('draft', { id: n.id, text, auto: true }); LS.set('lastNews', n.id); toast('Entrá con tu cuenta de GitHub para publicar'); return setTimeout(() => GH.login(), 600); }
+  if (text.length > 4000) { toast('El comentario es demasiado largo (máx. 4000 caracteres)'); return; }
+  // Mismo texto en la misma nota hace menos de 1 minuto = publicación repetida por error
+  const last = LS.get('lastPost', null);
+  if (last && last.id === n.id && last.h === hash(text) && Date.now() - last.at < 60e3) { toast('Ese comentario ya se publicó'); return; }
+  if (btn.disabled) return;
   btn.disabled = true; btn.textContent = 'Publicando…';
   try {
-    let num = await findIssue(n);
-    if (!num) {
-      const body = JSON.stringify({ title: issueTerm(n), body: `# ${n.tTitle || n.title}\n\n${n.src} · ${n.link}` });
-      const r = await nreq('POST', `${UT_API}/repos/${GH_REPO}/issues?label=comentarios`, { 'Content-Type': 'application/json', Accept: 'application/vnd.github+json' }, body, true);
-      if (r.status === 401) { await GH.logout(false); throw new Error('La sesión venció, volvé a publicar'); }
-      if (r.status !== 201) throw new Error('No se pudo crear el hilo (' + r.status + ')');
-      num = JSON.parse(r.text).number;
-      const map = LS.get('issues', {}); map[n.id] = num; LS.set('issues', map);
-    }
+    const num = await ensureIssue(n);
     const c = await GH.api(`/repos/${GH_REPO}/issues/${num}/comments`, 'POST', { body: text });
     if (c.status === 403) throw new Error('Falta instalar utterances en el repo Critic');
     if (c.status !== 201) throw new Error('GitHub respondió ' + c.status);
-    LS.del('draft'); ta.value = ''; ta.style.height = '';
+    LS.del('draft'); LS.set('lastPost', { id: n.id, h: hash(text), at: Date.now() }); ta.value = ''; ta.style.height = '';
     const list = $('#cmtList');
     if (list) { if (list.querySelector('.cmt-empty')) list.innerHTML = ''; list.insertAdjacentHTML('beforeend', commentHTML(c.data)); }
     toast('Comentario publicado');
-  } catch (e) { toast(e.message); }
+  } catch (e) { DIAG.add('comentarios', e.message); toast(e.message); }
   finally { btn.disabled = false; btn.textContent = 'Publicar'; }
 }
 
-async function openNews(id, toComments = false) {
+async function openNews(id, toComments = false, replay = false) {
   const n = S.news.find(x => x.id === id); if (!n) return;
   LS.set('lastNews', id);
-  openSheet(`<div class="article"><div class="article-img">${img(n.image, n.title)}</div><div class="d-pad">
+  const tok = sheetScreen(() => openNews(id, false, true), replay);
+  const full = !CFG.translate || n.lang !== 'en' ? n.link : trUrl(n.link);
+  drawSheet(`<div class="article"><div class="article-img">${img(n.image, n.title)}</div><div class="d-pad">
     <div class="meta" style="margin-top:14px"><span class="src">${esc(n.src)}</span><span>${n.date ? new Date(n.date).toLocaleString('es-AR', { dateStyle: 'medium', timeStyle: 'short' }) : ''}</span>${newsBadges(n)}</div>
     <h1 class="nt">${esc(showTitle(n))}</h1><div class="sum ns">${esc(showSum(n))}</div>
-    <a class="read-link" href="${esc(n.lang === 'en' ? trUrl(n.link) : n.link)}">Nota completa <svg viewBox="0 0 24 24"><path d="M7 17L17 7M9 7h8v8"/></svg></a>
+    <a class="read-link" href="${esc(full)}">Nota completa <svg viewBox="0 0 24 24"><path d="M7 17L17 7M9 7h8v8"/></svg></a>
     ${actionBar(n)}
     <div id="relMovie"></div>
     <h2 class="sec" id="cmtTitle">Comentarios</h2>
@@ -926,7 +1048,10 @@ async function openNews(id, toComments = false) {
   mountComments(n);
   if (toComments) setTimeout(() => { $('#cmtTitle')?.scrollIntoView({ behavior: 'smooth' }); $('#cmtTxt')?.focus(); }, 350);
   if (n.lang === 'en' && !n.tTitle && CFG.translate) {
-    try { n.tTitle = await translate(n.title); n.tSummary = await translate(n.summary); sb.querySelector('.nt').textContent = n.tTitle; sb.querySelector('.ns').textContent = n.tSummary; } catch {}
+    try {
+      n.tTitle = await translate(n.title); n.tSummary = await translate(n.summary);
+      if (sheetLive(tok)) { sb.querySelector('.nt').textContent = n.tTitle; sb.querySelector('.ns').textContent = n.tSummary; }
+    } catch (e) { DIAG.add('traducción', e.message); }
   }
   // Intenta vincular la nota con una película (para ver ficha, tráiler y filmografía)
   if (hasTmdb()) {
@@ -934,14 +1059,15 @@ async function openNews(id, toComments = false) {
     if (m) try {
       const r = await tmdb('/search/movie', { query: m, region: CFG.region });
       const hit = (r.results || [])[0];
-      if (hit && $('#relMovie')) $('#relMovie').innerHTML = `<h2 class="sec">Película relacionada</h2><div class="strip">${posterCard(hit)}</div>`;
+      if (hit && sheetLive(tok) && $('#relMovie')) $('#relMovie').innerHTML = `<h2 class="sec">Película relacionada</h2><div class="strip">${posterCard(hit)}</div>`;
     } catch {}
   }
 }
 
-async function openMovie(id) {
+async function openMovie(id, replay = false) {
   if (!hasTmdb()) return toast('Conectá TMDB en Ajustes para ver fichas');
-  openSheet(`<div class="d-hero sk"></div><div class="d-pad"><div class="sk" style="height:30px;width:60%;margin:20px 0"></div><div class="sk" style="height:80px"></div></div>`);
+  const tok = sheetScreen(() => openMovie(id, true), replay);
+  drawSheet(`<div class="d-hero sk"></div><div class="d-pad"><div class="sk" style="height:30px;width:60%;margin:20px 0"></div><div class="sk" style="height:80px"></div></div>`);
   try {
     const m = await tmdb(`/movie/${id}`, { append_to_response: 'credits,videos,release_dates,external_ids,similar,watch/providers', include_video_language: 'es,en,null' });
     let overview = m.overview;
@@ -958,7 +1084,8 @@ async function openMovie(id) {
     const provBlock = wp && (wp.flatrate || wp.rent || wp.buy) ? `<h2 class="sec">Dónde verla</h2>
       ${[['flatrate', 'Suscripción'], ['rent', 'Alquiler'], ['buy', 'Compra']].filter(([k]) => wp[k]).map(([k, l]) => `<div class="meta" style="margin:10px 0 8px">${l}</div><div class="provs">${wp[k].map(p => `<span class="prov"><img src="${TMDB_IMG(p.logo_path, 'w92')}" alt="">${esc(p.provider_name)}</span>`).join('')}</div>`).join('')}
       <div class="attr">Datos de disponibilidad: <a href="https://www.justwatch.com/${CFG.region.toLowerCase()}/buscar?q=${encodeURIComponent(m.title)}">JustWatch</a></div>` : '';
-    openSheet(`<div class="d-hero">${img(TMDB_IMG(m.backdrop_path, 'w1280'), m.title)}</div>
+    if (!sheetLive(tok)) return;   // el usuario cerró o se fue a otra ficha mientras cargaba
+    drawSheet(`<div class="d-hero">${img(TMDB_IMG(m.backdrop_path, 'w1280'), m.title)}</div>
       <div class="d-head"><div class="pimg">${img(TMDB_IMG(m.poster_path, 'w342'), m.title)}</div>
       <div class="d-tit"><h1>${esc(m.title)}</h1>${m.original_title !== m.title ? `<div class="orig">${esc(m.original_title)}</div>` : ''}
       <div class="meta" style="margin-top:6px">${dir.length ? 'Dirigida por ' + dir.map(d => `<button class="src" data-person="${d.id}">${esc(d.name)}</button>`).join(', ') : ''}</div></div></div>
@@ -978,17 +1105,19 @@ async function openMovie(id) {
         ${(m.credits?.cast || []).length ? `<h2 class="sec">Reparto</h2><div class="cast">${m.credits.cast.slice(0, 16).map(c => `<button class="person" data-person="${c.id}"><div class="ph">${img(TMDB_IMG(c.profile_path, 'w185'), c.name)}</div><div class="n">${esc(c.name)}</div><div class="c">${esc(c.character || '')}</div></button>`).join('')}</div>` : ''}
         ${(m.similar?.results || []).length ? `<h2 class="sec">Si te gustó…</h2><div class="strip">${m.similar.results.slice(0, 12).map(x => posterCard(x)).join('')}</div>` : ''}
         <div class="foot">Datos: TMDB${wp ? ' · JustWatch' : ''}${imdbId ? ' · IMDb' : ''}</div>
-      </div>`, false);
+      </div>`);
     if (imdbId && CFG.omdbKey) {
       get(`https://www.omdbapi.com/?i=${imdbId}&apikey=${encodeURIComponent(CFG.omdbKey)}`, 'json').then(o => {
-        const el = $('#imdbV'); if (el && o && o.imdbRating && o.imdbRating !== 'N/A') { el.textContent = o.imdbRating; el.nextElementSibling.textContent = 'IMDb · ' + (o.imdbVotes || '') + ' votos'; }
+        const el = sheetLive(tok) && $('#imdbV'); if (el && o && o.imdbRating && o.imdbRating !== 'N/A') { el.textContent = o.imdbRating; el.nextElementSibling.textContent = 'IMDb · ' + (o.imdbVotes || '') + ' votos'; }
       }).catch(() => {});
     }
-  } catch (e) { openSheet(`<div class="d-pad" style="padding-top:80px"><div class="empty">No pude cargar la ficha: ${esc(e.message)}</div></div>`, false); }
+  } catch (e) { if (sheetLive(tok)) drawSheet(`<div class="d-pad" style="padding-top:80px">${errBox('No pude cargar la ficha', e)}</div>`); }
 }
 
-async function openPerson(id) {
-  openSheet(`<div class="d-pad" style="padding-top:80px"><div class="sk" style="height:200px"></div></div>`);
+async function openPerson(id, replay = false) {
+  if (!hasTmdb()) return toast('Conectá TMDB en Ajustes para ver fichas');
+  const tok = sheetScreen(() => openPerson(id, true), replay);
+  drawSheet(`<div class="d-pad" style="padding-top:80px"><div class="sk" style="height:200px"></div></div>`);
   try {
     const p = await tmdb(`/person/${id}`, { append_to_response: 'movie_credits,external_ids' });
     let bio = p.biography;
@@ -999,7 +1128,8 @@ async function openPerson(id) {
     const known = [...films].sort((a, b) => b.vote_count - a.vote_count).slice(0, 12);
     const chrono = [...films].sort((a, b) => (b.release_date || '9999').localeCompare(a.release_date || '9999'));
     const bg = known[0]?.backdrop_path;
-    openSheet(`<div class="d-hero">${img(TMDB_IMG(bg, 'w1280'), p.name)}</div>
+    if (!sheetLive(tok)) return;
+    drawSheet(`<div class="d-hero">${img(TMDB_IMG(bg, 'w1280'), p.name)}</div>
       <div class="d-head"><div class="pimg">${img(TMDB_IMG(p.profile_path, 'w342'), p.name)}</div>
       <div class="d-tit"><h1>${esc(p.name)}</h1><div class="orig">${esc(p.known_for_department === 'Directing' ? 'Dirección' : p.known_for_department === 'Acting' ? 'Actuación' : p.known_for_department || '')}</div>
       <div class="meta" style="margin-top:6px">${p.birthday ? 'Nació el ' + fmtDate(p.birthday) : ''}${p.place_of_birth ? ' · ' + esc(p.place_of_birth) : ''}</div></div></div>
@@ -1008,34 +1138,42 @@ async function openPerson(id) {
         ${bio ? `<div class="overview" style="margin-top:12px">${esc(clip(bio, 900))}</div>` : ''}
         <h2 class="sec">Conocido por</h2><div class="strip">${known.map(m => posterCard(m, esc(m.character || m.job || ''))).join('')}</div>
         <h2 class="sec">Filmografía <small>${films.length}</small></h2><div class="grid">${chrono.slice(0, 60).map(m => posterCard(m, (m.release_date || 'Próximamente').slice(0, 4) + (m.character ? ' · ' + esc(m.character) : m.job ? ' · ' + esc(m.job) : ''))).join('')}</div>
-      </div>`, false);
-  } catch (e) { openSheet(`<div class="d-pad" style="padding-top:80px"><div class="empty">No pude cargar: ${esc(e.message)}</div></div>`, false); }
+      </div>`);
+  } catch (e) { if (sheetLive(tok)) drawSheet(`<div class="d-pad" style="padding-top:80px">${errBox('No pude cargar la filmografía', e)}</div>`); }
 }
 
-function openSearch() {
+function openSearch(replay = false) {
   if (!hasTmdb()) return openSettings();
-  openSheet(`<div class="d-pad" style="padding-top:calc(70px + var(--safe-top))"><h2 class="sec">Buscar</h2>
+  const tok = sheetScreen(() => openSearch(true), replay);
+  drawSheet(`<div class="d-pad" style="padding-top:calc(70px + var(--safe-top))"><h2 class="sec">Buscar</h2>
     <input class="search-in" id="sq" type="search" placeholder="Película, actor o director…" autocomplete="off">
     <div id="sr" style="margin-top:16px"></div></div>`);
   const q = $('#sq'); setTimeout(() => q.focus(), 350);
-  let t;
+  let t, seq = 0;
+  const out = html => { if (sheetLive(tok) && $('#sr')) $('#sr').innerHTML = html; };
   q.addEventListener('input', () => {
-    clearTimeout(t); t = setTimeout(async () => {
-      const v = q.value.trim(); if (v.length < 2) return ($('#sr').innerHTML = '');
+    clearTimeout(t);
+    const my = ++seq;   // solo la búsqueda más reciente puede mostrar resultados
+    t = setTimeout(async () => {
+      const v = q.value.trim(); if (v.length < 2) return out('');
+      out('<div class="cmt-empty">Buscando…</div>');
       try {
         const r = await tmdb('/search/multi', { query: v, include_adult: false });
+        if (my !== seq) return;
         const res = (r.results || []).filter(x => x.media_type === 'movie' || x.media_type === 'person');
         const movies = res.filter(x => x.media_type === 'movie'), people = res.filter(x => x.media_type === 'person' && x.profile_path);
-        $('#sr').innerHTML = (people.length ? `<div class="cast" style="margin-bottom:14px">${people.slice(0, 10).map(c => `<button class="person" data-person="${c.id}"><div class="ph">${img(TMDB_IMG(c.profile_path, 'w185'), c.name)}</div><div class="n">${esc(c.name)}</div></button>`).join('')}</div>` : '') +
-          `<div class="grid">${movies.map(m => posterCard(m, (m.release_date || '').slice(0, 4))).join('')}</div>` || '<div class="empty">Sin resultados.</div>';
-      } catch (e) { $('#sr').innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+        if (!movies.length && !people.length) return out(`<div class="empty"><div class="big">🔍</div><h3>Sin resultados</h3>No encontramos películas ni personas para “${esc(v)}”.</div>`);
+        out((people.length ? `<div class="cast" style="margin-bottom:14px">${people.slice(0, 10).map(c => `<button class="person" data-person="${c.id}"><div class="ph">${img(TMDB_IMG(c.profile_path, 'w185'), c.name)}</div><div class="n">${esc(c.name)}</div></button>`).join('')}</div>` : '') +
+          (movies.length ? `<div class="grid">${movies.map(m => posterCard(m, (m.release_date || '').slice(0, 4))).join('')}</div>` : ''));
+      } catch (e) { if (my === seq) out(errBox('No pude buscar', e, false)); }
     }, 350);
   });
 }
 
-function openSettings() {
+function openSettings(replay = false) {
   const st = S.feedStatus;
-  openSheet(`<div class="d-pad" style="padding-top:calc(70px + var(--safe-top))"><h2 class="sec">Ajustes</h2>
+  sheetScreen(() => openSettings(true), replay);
+  drawSheet(`<div class="d-pad" style="padding-top:calc(70px + var(--safe-top))"><h2 class="sec">Ajustes</h2>
     <div class="field"><label>Clave de TMDB</label><div class="key-in"><input type="password" id="kT" value="${esc(Secrets.tmdb)}" placeholder="${BUILD.tmdbKey && !Secrets.tmdb ? 'Usando la clave incluida en la app' : 'API Key (v3) o token de lectura'}" autocomplete="off" autocapitalize="off" spellcheck="false"><button type="button" class="key-eye" data-eye="kT">Mostrar</button></div>
       <small>Necesaria para cartelera, plataformas, tráilers y fichas. Gratis en <a href="https://www.themoviedb.org/settings/api">themoviedb.org › Ajustes › API</a>.</small></div>
     <div class="field"><label>Clave de OMDb (opcional)</label><div class="key-in"><input type="password" id="kO" value="${esc(Secrets.omdb)}" placeholder="${BUILD.omdbKey && !Secrets.omdb ? 'Usando la clave incluida en la app' : 'Para mostrar el puntaje de IMDb'}" autocomplete="off" autocapitalize="off" spellcheck="false"><button type="button" class="key-eye" data-eye="kO">Mostrar</button></div>
@@ -1046,8 +1184,9 @@ function openSettings() {
     <div class="field"><label>Canales extra de tráilers (YouTube)</label><textarea id="kC" rows="3" placeholder="@canal1&#10;@canal2">${esc(CFG.channels.join('\n'))}</textarea>
       <small>Un canal por línea (por ejemplo, canales oficiales de estudios en Latinoamérica). Se toman solo los videos con "tráiler" o "teaser" en el título.</small></div>
     <h2 class="sec">Fuentes de noticias</h2>
-    ${FEEDS.map(f => { const s = st[f.id]; return `<label class="src-row"><span>${esc(f.name)} <span class="badge">${f.lang.toUpperCase()}</span><br><span class="st ${s ? (s.ok ? 'ok' : 'err') : ''}">${s ? (s.ok ? `${s.n} notas · ${ago(s.at)}` : 'Error: ' + esc(s.err)) : 'sin cargar'}</span></span><input type="checkbox" data-feed="${f.id}" ${CFG.off.includes(f.id) ? '' : 'checked'}></label>`; }).join('')}
+    ${FEEDS.map(f => { const s = st[f.id]; return `<label class="src-row"><span>${esc(f.name)} <span class="badge">${f.lang.toUpperCase()}</span><br><span class="st ${s ? (s.ok ? 'ok' : 'err') : ''}">${s ? (s.ok ? `${s.n} notas · ${ago(s.at)}` : 'Error: ' + esc(s.err) + (s.lastOk ? ' · última vez bien ' + ago(s.lastOk) : '')) : 'sin cargar'}</span></span><input type="checkbox" data-feed="${f.id}" ${CFG.off.includes(f.id) ? '' : 'checked'}></label>`; }).join('')}
     <div class="btns"><button class="btn" id="saveCfg">Guardar</button><button class="btn ghost" id="clearCache">Borrar caché</button></div>
+    <details class="diag"><summary>Diagnóstico (${DIAG.list.length})</summary>${DIAG.list.length ? DIAG.list.slice().reverse().map(d => `<div class="diag-row"><b>${esc(d.area)}</b> · ${ago(d.at)}<br>${esc(d.msg)}</div>`).join('') + '<div class="btns"><button class="btn ghost" id="clearDiag">Borrar registro</button></div>' : '<div class="diag-row">Sin errores registrados.</div>'}</details>
     ${Native.available ? `<div class="btns"><button class="btn ghost" id="chkUpd">Buscar actualizaciones <span id="verLbl"></span></button></div>` : ''}
     <div class="foot">Critic usa la API de TMDB pero no está avalada ni certificada por TMDB. Disponibilidad en plataformas provista por JustWatch. IMDb es marca de IMDb.com. Videos de YouTube.</div></div>`);
   document.querySelectorAll('[data-eye]').forEach(b => b.onclick = () => { const i = $('#' + b.dataset.eye); const show = i.type === 'password'; i.type = show ? 'text' : 'password'; b.textContent = show ? 'Ocultar' : 'Mostrar'; });
@@ -1064,6 +1203,7 @@ function openSettings() {
     toast('Ajustes guardados'); back(); refresh(true);
   };
   if ($('#chkUpd')) $('#chkUpd').onclick = () => { CriticUpd.dismissed = false; CriticUpd.check(true); };
+  if ($('#clearDiag')) $('#clearDiag').onclick = () => { DIAG.list = []; LS.del('diag'); back(); };
   $('#clearCache').onclick = () => { ['news', 'newsAt', 'cs', 'csAt', 'trailers', 'trailersAt', 'tr', 'chmap', 'feedStatus'].forEach(LS.del); location.reload(); };
 }
 
@@ -1079,9 +1219,15 @@ document.addEventListener('click', e => {
     else shareNews(a.dataset.share);
     return;
   }
-  const t = e.target.closest('[data-tab],[data-news],[data-movie],[data-person],[data-play],[data-close],[data-open],[data-fnews],[data-prov],[data-ftr],[data-cines]');
+  const t = e.target.closest('[data-tab],[data-news],[data-movie],[data-person],[data-play],[data-close],[data-open],[data-fnews],[data-prov],[data-ftr],[data-cines],[data-retry]');
   if (!t) return;
   const d = t.dataset;
+  if (d.retry !== undefined) {
+    if (sheet.contains(t) && SHEET.stack.length) SHEET.stack[SHEET.stack.length - 1]();
+    else if (!S.news.length && ['noticias', 'rumores', 'criticas'].includes(S.tab)) { S.newsTried = false; render(); refresh(true); }
+    else render();
+    return;
+  }
   if (d.tab) { if (S.tab !== d.tab) { S.tab = d.tab; window.scrollTo(0, 0); render(); } t.scrollIntoView({ inline: 'center', behavior: 'smooth', block: 'nearest' }); }
   else if (d.close !== undefined) back();
   else if (d.play) { e.preventDefault(); playIn(t); }
@@ -1098,19 +1244,35 @@ $('#btnSettings').onclick = openSettings;
 $('#btnSearch').onclick = openSearch;
 $('#btnRefresh').onclick = () => refresh(true);
 
-async function refresh(force) {
+let refreshing = null;
+function refresh(force) {
+  if (refreshing) return refreshing;            // un solo refresco a la vez
   const b = $('#btnRefresh'); b.classList.add('spin');
-  try {
-    await Promise.all([
-      loadNews(force).then(() => { if (['noticias', 'rumores', 'criticas'].includes(S.tab)) render(); }),
-      force ? loadCS(true).catch(() => {}) : Promise.resolve(),
-      force ? loadYtTrailers(true).catch(() => {}) : Promise.resolve(),
-      force && hasTmdb() ? (S.tmdb = {}, loadTrailers(true).catch(() => {})) : Promise.resolve()
-    ]);
-    if (force) { await render(); toast('Actualizado'); }
-  } catch (e) { toast('Sin conexión: ' + e.message); }
-  finally { b.classList.remove('spin'); }
+  return (refreshing = (async () => {
+    let st = { ok: 0, fail: 0, total: 0 };
+    const extra = [];
+    try {
+      const news = loadNews(force).then(r => { st = r; if (['noticias', 'rumores', 'criticas'].includes(S.tab)) return render(); });
+      const tag = name => e => { extra.push(name); DIAG.add(name, e.message); };
+      await Promise.all([
+        news,
+        force ? loadCS(true).catch(tag('CriticSight')) : null,
+        force ? loadYtTrailers(true).catch(tag('Últimos tráilers')) : null,
+        force && hasTmdb() ? (S.tmdb = {}, loadTrailers(true).catch(tag('Tráilers TMDB'))) : null
+      ]);
+      if (force) {
+        if (!['noticias', 'rumores', 'criticas'].includes(S.tab)) await render();
+        if (st.total && st.ok === 0) toast(navigator.onLine === false ? 'Sin conexión: se muestran las notas guardadas' : 'No se pudo actualizar: ninguna fuente respondió');
+        else if (st.fail || extra.length) toast(`Actualizado · ${st.fail ? st.fail + ' de ' + st.total + ' fuentes sin respuesta' : ''}${st.fail && extra.length ? ' · ' : ''}${extra.length ? extra.join(', ') + ' sin respuesta' : ''}`);
+        else toast('Actualizado');
+      }
+    } catch (e) { DIAG.add('actualizar', e.message); toast('No se pudo actualizar: ' + e.message); }
+    finally { b.classList.remove('spin'); refreshing = null; }
+  })());
 }
+// Conexión: aviso al perderla y actualización automática al volver
+window.addEventListener('offline', () => toast('Sin conexión: mostrando lo guardado'));
+window.addEventListener('online', () => { toast('Conexión recuperada'); refresh(false); });
 
 async function boot() {
   await Secrets.load();

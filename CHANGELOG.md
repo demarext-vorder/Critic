@@ -2,6 +2,19 @@
 
 ## [Sin publicar] — Critic 2.0 (rama `develop/critic-2.0`)
 
+### Estabilidad (Fase 2)
+- Sin conexión o con todas las fuentes caídas aparece un aviso con "Reintentar" en lugar de una carga infinita.
+- Si un medio no responde, sus notas recientes siguen visibles.
+- Menos notas repetidas: se detectan enlaces con parámetros de seguimiento y títulos iguales entre medios.
+- "Exclusiva" ya no se considera rumor.
+- Al desactivar la traducción se ven los textos originales.
+- La búsqueda muestra siempre el último resultado y avisa cuando no hay coincidencias.
+- "Atrás" vuelve al nivel anterior (nota → película → actor) y una ficha cerrada mientras carga no reaparece.
+- El mensaje al actualizar dice cuántas fuentes fallaron.
+- Comentarios: un solo hilo por nota, paginación y protección contra publicaciones repetidas; el borrador se guarda solo.
+- Si el almacenamiento se llena, la app libera caché y sigue funcionando.
+- Nuevo Ajustes › Diagnóstico con los últimos errores.
+
 ### Seguridad (Fase 1)
 - Las funciones nativas solo responden a la página de Critic, nunca a iframes ni a sitios externos.
 - El proxy ya no es abierto: solo HTTPS hacia los medios y servicios que usa la app, con límites de tamaño y conexiones.

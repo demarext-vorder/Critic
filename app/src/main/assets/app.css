@@ -312,3 +312,7 @@ body.has-mini main{padding-bottom:84px}
 /* YouTube pide un reproductor de al menos 200px: en mini se dibuja a 356×200 y se achica con escala */
 #mp.is-mini .mp-player{overflow:hidden}
 #mp.is-mini .mp-player iframe{inset:auto;left:0;top:0;width:356px;height:200px;transform:scale(.3203);transform-origin:0 0}
+.diag{margin:18px 0 6px;border:1px solid var(--line);border-radius:12px;padding:10px 14px;background:var(--card)}
+.diag summary{cursor:pointer;font-weight:700;font-size:13px;min-height:28px;display:flex;align-items:center}
+.diag-row{font-size:12px;color:var(--dim);padding:8px 0;border-top:1px solid var(--line);word-break:break-word}
+.diag-row b{color:var(--txt)}
