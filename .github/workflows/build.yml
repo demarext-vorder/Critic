@@ -62,6 +62,9 @@ jobs:
             printf 'window.CRITIC_CONFIG = { tmdbKey: "%s", omdbKey: "%s" };\n' "$TMDB_KEY" "$OMDB_KEY" > app/src/main/assets/config.js
           fi
 
+      - name: Actualizar lista de cines de Argentina (OpenStreetMap)
+        run: python3 scripts/update_cinemas.py app/src/main/assets/cines.json
+
       - name: Revisar sintaxis de JavaScript
         run: for f in app/src/main/assets/*.js; do node --check "$f"; done
 

@@ -3,6 +3,7 @@
 ## [Sin publicar] — Critic 2.0 (rama `develop/critic-2.0`)
 
 ### Cartelera
+- Cines cercanos: la lista de cines de Argentina viene incluida en la app (la genera GitHub al compilar desde OpenStreetMap); la consulta en vivo queda como respaldo, con más servidores y tolerancia a respuestas XML. Corrige el error "Unexpected token '<'".
 - "Ver funciones cerca": con tu ubicación aproximada, lista los cines más cercanos (OpenStreetMap) ordenados por distancia; las funciones de cada cine se abren dentro de la app.
 - Se quitó la fila de cadenas de cine.
 - La compilación incluye la clave de TMDB: cartelera, destacadas "En cines", fichas y tráileres funcionan sin configurar nada.

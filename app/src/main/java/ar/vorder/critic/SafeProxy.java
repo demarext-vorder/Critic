@@ -40,7 +40,7 @@ final class SafeProxy {
             // Releases (buscar actualizaciones)
             "api.github.com",
             // Cines cercanos (OpenStreetMap)
-            "overpass-api.de", "overpass.kumi.systems"
+            "overpass-api.de", "overpass.kumi.systems", "overpass.private.coffee"
     };
 
     private static final long MAX_BYTES = 8L * 1024 * 1024;

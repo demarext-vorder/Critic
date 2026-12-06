@@ -791,7 +791,7 @@ async function playCarteleraTrailer(id, title, btn) {
 }
 /* Cines cercanos: OpenStreetMap (Overpass) + ubicación aproximada del teléfono.
    Las funciones se ven en la página de cada cine, abierta dentro de Critic. */
-const OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter'];
+const OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://overpass.private.coffee/api/interpreter', 'https://overpass.kumi.systems/api/interpreter'];
 function chainFor(name) {
   const n = (name || '').toLowerCase();
   if (/cinemark|hoyts/.test(n)) return CHAINS.find(c => c.id === 'cinemark');
@@ -817,24 +817,56 @@ async function myLocation() {
   LOC = { lat: p.lat, lon: p.lon, at: Date.now() };
   return LOC;
 }
-async function nearbyCinemas(loc) {
+// 1) Lista de cines de Argentina incluida en la app (la arma GitHub Actions al compilar desde OpenStreetMap).
+let BUNDLED = null;
+async function bundledCinemas() {
+  if (BUNDLED) return BUNDLED;
+  try {
+    const r = await fetch('cines.json', { cache: 'no-cache' });
+    const d = r.ok ? await r.json() : null;
+    BUNDLED = (d && d.cines || []).map(c => ({ name: c.n, brand: c.b || '', lat: c.lat, lon: c.lon, addr: c.a || '', web: safeUrl(c.w || '') }));
+  } catch { BUNDLED = []; }
+  return BUNDLED;
+}
+// 2) Respaldo: consulta en vivo a OpenStreetMap. Acepta JSON o XML y prueba varios servidores.
+function parseOverpass(text) {
+  const t = (text || '').trim();
+  if (t.startsWith('{')) {
+    return (JSON.parse(t).elements || []).map(e => ({ tags: e.tags || {}, lat: e.lat ?? e.center?.lat, lon: e.lon ?? e.center?.lon }));
+  }
+  const doc = new DOMParser().parseFromString(t, 'application/xml');
+  const els = [...doc.querySelectorAll('osm > node, osm > way, osm > relation')];
+  if (!els.length) throw new Error((doc.querySelector('p, remark')?.textContent || 'Respuesta inválida del servidor de mapas').trim().slice(0, 120));
+  return els.map(e => {
+    const tags = {}; e.querySelectorAll('tag').forEach(x => { tags[x.getAttribute('k')] = x.getAttribute('v'); });
+    const c = e.querySelector('center') || e;
+    return { tags, lat: parseFloat(c.getAttribute('lat')), lon: parseFloat(c.getAttribute('lon')) };
+  });
+}
+async function liveCinemas(loc) {
   const key = loc.lat.toFixed(2) + ',' + loc.lon.toFixed(2);
   const cache = LS.get('cines', null);
   if (cache && cache.key === key && Date.now() - cache.at < 7 * 864e5) return cache.list;
-  const q = `[out:json][timeout:20];(node["amenity"="cinema"](around:30000,${loc.lat},${loc.lon});way["amenity"="cinema"](around:30000,${loc.lat},${loc.lon}););out center tags 80;`;
-  let data = null, last;
+  const q = `[out:json][timeout:25];(node["amenity"="cinema"](around:30000,${loc.lat},${loc.lon});way["amenity"="cinema"](around:30000,${loc.lat},${loc.lon}););out center tags 80;`;
+  let els = null, last;
   for (const base of OVERPASS) {
-    try { data = await get(base + '?data=' + encodeURIComponent(q), 'json'); break; } catch (e) { last = e; }
+    try { els = parseOverpass(await get(base + '?data=' + encodeURIComponent(q))); break; }
+    catch (e) { last = e; DIAG.add('OpenStreetMap', `${new URL(base).host}: ${e.message}`); }
   }
-  if (!data) throw last || new Error('No pude buscar cines');
-  const list = (data.elements || []).map(e => {
-    const t = e.tags || {}, lat = e.lat ?? e.center?.lat, lon = e.lon ?? e.center?.lon;
-    const name = t.name || t.brand; if (!name || lat == null) return null;
+  if (!els) throw new Error('Los servidores de mapas no respondieron. Probá en un rato');
+  const list = els.map(e => {
+    const t = e.tags, name = t.name || t.brand;
+    if (!name || e.lat == null || isNaN(e.lat)) return null;
     const addr = [t['addr:street'] && (t['addr:street'] + (t['addr:housenumber'] ? ' ' + t['addr:housenumber'] : '')), t['addr:city']].filter(Boolean).join(', ');
-    return { name, brand: t.brand || t.operator || '', lat, lon, addr, web: safeUrl(t.website || t['contact:website'] || '') };
+    return { name, brand: t.brand || t.operator || '', lat: e.lat, lon: e.lon, addr, web: safeUrl(t.website || t['contact:website'] || '') };
   }).filter(Boolean);
   LS.set('cines', { key, at: Date.now(), list });
   return list;
+}
+async function nearbyCinemas(loc) {
+  const all = await bundledCinemas();
+  if (all.length) return all;
+  return liveCinemas(loc);
 }
 function showtimesUrl(c, title) {
   const ch = chainFor(c.name + ' ' + c.brand);
